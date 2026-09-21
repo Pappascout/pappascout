@@ -121,10 +121,68 @@ ot_start_money = 12500
 [parse]
 # Näytepisteet sekunteina viimeisestä round_freeze_endistä.
 # ~6 s CT-suunta näkyy, ~10-15 s T rush erottuu defaultista, 25-30 s ja 45 s
-# näyttävät kierroksen kehityksen. [domain] [spine] AD-3 oletus [6, 15, 30, 45].
+# näyttävät kierroksen kehityksen. [domain] [spine] AD-3.
 # Arvojen on oltava positiivisia, äärellisiä, keskenään eri suuria ja enintään
 # kierroksen keston (115 s) mittaisia; lataus tarkistaa tämän.
-snapshot_seconds = [6.0, 15.0, 30.0, 45.0]
+#
+# NÄYTEPISTEET OVAT TYÖKALU EIVÄTKÄ RAPORTIN SISÄLTÖÄ. Tuotteen omistaja
+# 13.9.2026 ja uudelleen 21.9.2026: "Mitta pisteitä ei tule laittaa varmaan
+# lopulliseen raporttiin vaan ne ovat työkalu muodostaa analyysi raporttiin."
+# Tämä sarja on siis sisäinen. Raportti tulostaa yhä samat neljä
+# näytepisteriviä, koska kymmenen lisättyä on lueteltu
+# [report].skip_sample_seconds:issä -- se päättää mitä TULOSTETAAN, ei mitä
+# taulussa on.
+#
+# MIKSI 3 SEKUNNIN VÄLI -- MITATTU, EI VALITTU. Kaksi demoa
+# (ANCIENT_vs_RCAVE_VETERANS ja nuke_vs_RCAVE_VETERANS) jäsennettiin 1 s
+# ruudukolla 6..45 s, ja ehdokasjoukot poimittiin siitä jälkikäteen.
+# Vertailukohta on tihein SALLITTU ruudukko (1 s, 40 pistettä), ei 2 s:
+# alempana oleva ehto 2 kertoo miksi 2 s ei ole sallittu.
+#
+#   ruudukko                        pisteitä   alueista nähdään   siirtymiä
+#   nykyinen [6, 15, 30, 45]               4    60,7 % / 62,4 %   40 % / 40 %
+#   8 pistettä                             8    81,8 % / 80,6 %   71 % / 64 %
+#   11 pistettä, ~4 s välein              11    84,7 % / 84,3 %   77 % / 71 %
+#   TÄMÄ: 3 s väli, 6..45                 14    88,4 % / 88,8 %   82 % / 79 %
+#   2 s 30 s asti + 15 s + 5 s loppuun    17    92,6 % / 93,6 %   88 % / 86 %
+#   1 s väli, 6..45 (vertailukohta)       40     100 %  /  100 %  100 % / 100 %
+#
+# Luvut ovat Ancient / Nuke. "Alueista nähdään" on se osuus niistä alueista
+# joissa pelaaja tosiasiassa kävi, jonka ruudukko näkee; "siirtymiä" se osuus
+# peräkkäisten pisteiden välisistä alueenvaihdoksista, jonka se havaitsee.
+#
+# KOLME EHTOA RATKAISEE VALINNAN, JA JOKAINEN ON MITTAUS:
+#
+#  1. RUUDUKON ON SISÄLLETTÄVÄ 6, 15, 30 JA 45. stack_sample_s = 15.0 on
+#     valitsin, jonka on osuttava johonkin pisteeseen
+#     (Settings._check_sections_agree), ja Story 4.4:n kalibrointi on mitattu
+#     siinä. Ylijoukko jättää sen koskematta -- ja mitattuna jätti: STACK_TABLE
+#     rivilleen sama, 5 osumaa 5 kierroksella, kattavuus 93/93.
+#  2. VÄLIN ON OLTAVA TASAINEN. crunch lukee saapumisen lähteeksi pelaajan
+#     alueen EDELLISELLÄ näytepisteellä, joten epätasainen ruudukko antaisi
+#     samalle säännölle eri merkityksen kierroksen eri kohdissa: "saapui
+#     kolmessa sekunnissa" tässä, "saapui yhdeksässä" tuossa. Tasainen väli,
+#     joka sisältää kaikki neljä, on mahdollinen vain jos väli jakaa erotukset
+#     9, 15 ja 15 -- eli syt(9, 15, 15) = 3. Ehdolla ovat siis 1 s ja 3 s.
+#  3. 1 s EI TOIMI TÄLLÄ ARKISTOLLA. Anubis_vs_ryhmarama, round_raw 14,
+#     t = 25 s (tick 109545) ei palauta yhtään pelaajariviä, ja parse pysähtyy
+#     virheeseen. Toistettu myös yksinään ([25.0] kaatuu, [24.0, 27.0] menee
+#     läpi), joten se on demon ominaisuus eikä kohinaa.
+#
+# Jäljelle jää 3 s. Yli 45 s ei mennä: ensikontakteista vain 4,4 % on 45 s
+# jälkeen (mediaani 16,8 s, p90 31,8 s), joten sinne lisätty piste ei toisi
+# mitään. [mitattu 2026-09-13, valinta 2026-09-21]
+#
+# HINTA ON OLENNAISESTI NOLLA. Koko arkisto (8 demoa) peräkkäin: 4 pistettä
+# 62,8 s, 14 pistettä 64,0 s eli +1,9 %. Yhden demon toistomittaus 4 / 14 / 40
+# pisteellä: 6,3 / 6,0 / 6,4 s -- ero on kohinaa. Syy on rakenteellinen:
+# parse_ticks luetaan kohdennetusti näytepisteille, ja koko demon läpi menevä
+# pistepilven luku on pisteiden määrästä riippumaton. Dokumentin arvio oli
+# +12 %; mitattu jää selvästi sen alle.
+snapshot_seconds = [
+    6.0, 9.0, 12.0, 15.0, 18.0, 21.0, 24.0,
+    27.0, 30.0, 33.0, 36.0, 39.0, 42.0, 45.0,
+]
 
 # Ostoajan pituus sekunteina freezetimen päättymisestä. Talousluvut luetaan
 # ostoajan lopusta, ei freezetimen lopusta. Mittauspiste on
@@ -1035,9 +1093,10 @@ drop_saturated_equipment_lines = true
 # [mitattu 2026-09-02]
 merge_equal_equipment_lines = true
 
-# SÄÄNTÖ 3, OLETUKSENA POIS. Aikanäytepisteet, joita ei kirjoiteta.
+# SÄÄNTÖ 3. Aikanäytepisteet, joita ei kirjoiteta.
 #
-# Miksi oletus on säilyttää. Mitattu kaikista kahdeksasta demosta:
+# Miksi neljä alkuperäistä pistettä säilytetään. Mitattu kaikista
+# kahdeksasta demosta:
 #
 #   näytepiste | pelaajia elossa | näytepiste olemassa
 #   6 s        | 100 %           | 354/354 kierrospuolta
@@ -1059,7 +1118,24 @@ merge_equal_equipment_lines = true
 # samaa riviä. Lista järjestetään latauksessa, koska se menee renderöinnin
 # parametrihashiin: järjestys ei muuta raporttia, joten se ei saa muuttaa
 # hashia.
-skip_sample_seconds = []
+#
+# STORY 4.5: TÄSSÄ OVAT TIHEÄN SARJAN LISÄPISTEET, EIVÄT PRUNAUSTA.
+# [parse].snapshot_seconds on 3 sekunnin sarja (14 pistettä), koska säännöt
+# näkevät sillä noin 88 % niistä alueista joissa pelaaja käy, entisen 61 %:n
+# sijaan. Raportin ei silti pidä pidentyä näytepisteriveillä: kymmenen
+# lisättyä pistettä on lueteltu tässä, joten raportti tulostaa yhä
+# täsmälleen samat neljä riviä (6, 15, 30 ja 45 s) kuin ennen.
+#
+# Tämä on ERI HARKINTA kuin yllä oleva 45 s -pohdinta, ja molemmat pätevät:
+# 45 s on edelleen raportissa, koska sen poistaminen maksaisi sisältöä.
+# Poistettu on vain se, mitä raportissa ei ennenkään ollut.
+#
+# Lista on koko lisäys eikä valikoima: jos [parse].snapshot_seconds tihenee
+# lisää, tämän on kasvettava samalla, tai raportti pitenee huomaamatta.
+# Vartija on tests/test_settings.py:n
+# test_the_report_prints_exactly_the_four_original_sample_points.
+# [mitattu 2026-09-21]
+skip_sample_seconds = [9.0, 12.0, 18.0, 21.0, 24.0, 27.0, 33.0, 36.0, 39.0, 42.0]
 
 # SÄÄNTÖ 4. Utilityn kohderiviltä N yleisintä KOHDETTA. Kohde on
 # räjähdysalue, ei väite: sama kohde voi olla rivillä useammin kuin kerran

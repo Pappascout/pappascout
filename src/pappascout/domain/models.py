@@ -988,10 +988,18 @@ class ReportSettings(_Section):
     #: Rule 3: the time sample points that are **not written** into the
     #: report.
     #:
-    #: The default is empty, that is, the rule is off, and that is a
-    #: measurement result: a late sample point is thin and skewed but **not
-    #: repetition** like rules 1, 2, 4 and 5, so leaving it out can cost
-    #: content. The numbers are in ``settings.toml``.
+    #: **What it is for since Story 4.5**: ``[parse].snapshot_seconds`` is a
+    #: dense internal series, and this list holds the points that were added
+    #: to it, so the report keeps printing exactly the four sample-point rows
+    #: it printed before. The rule is therefore no longer "off by default" --
+    #: it is what keeps the report's length independent of the grid's
+    #: density. The numbers and the measurement are in ``settings.toml``.
+    #:
+    #: The one sample point that is **not** on the list although it was a
+    #: candidate is 45 s, and that is its own measurement: it is thin and
+    #: skewed (about half a team on four rounds in five) but **not
+    #: repetition** like rules 1, 2, 4 and 5, so leaving it out would cost
+    #: content.
     #:
     #: **Not the same thing as** ``[parse].snapshot_seconds``: the sample
     #: point stays in the table and in ``report.json``, the question is only

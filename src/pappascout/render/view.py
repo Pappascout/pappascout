@@ -693,6 +693,22 @@ class _Pruning:
     therefore neither does it require undoing a row's truncation (rules 4 and
     5). Truncation cannot empty a block, so undoing it would only bring back
     the 5-9 item list the whole story is written against.
+
+    **Rule 3 is the one exception, and Story 4.5 made it one.** Every other
+    rule prunes: it drops a row the report could have written, and a
+    protected round type is protected precisely from that. Rule 3 no longer
+    does that job. ``[parse].snapshot_seconds`` is now a dense internal
+    series that the rules read and the reader does not, and
+    ``skip_sample_seconds`` is what holds the two apart -- so switching it
+    off on a protected round type does not preserve a row, it prints the
+    grid. Measured on this archive with the rule switched off here: 80
+    sample-point rows in one report's pistol blocks and 52 in the other's,
+    while every unprotected block in the same reports kept its four.
+
+    The exception is therefore not a weakening of the protection but a
+    recognition that one member of the list stopped being a pruning rule.
+    The reading guide says so in its own words: rule 3's paragraph is the
+    only one that does not carry :func:`_protected_round_types_text`.
     """
 
     #: Rule 1.
@@ -712,27 +728,37 @@ class _Pruning:
     def for_round_type(
         cls, settings: ReportSettings, round_type: str
     ) -> "_Pruning":
+        skipped = frozenset(
+            seconds_label(value) for value in settings.skip_sample_seconds
+        )
         if round_type in PROTECTED_ROUND_TYPES:
-            return cls.off()
+            # Rule 3 survives the protection; see the class docstring. It is
+            # passed in rather than read inside :meth:`off`, so that "off"
+            # keeps meaning off and the exception is visible at the one place
+            # that knows about the protection.
+            return cls.off(skipped_seconds=skipped)
         return cls(
             drop_saturated=settings.drop_saturated_equipment_lines,
             merge_equal=settings.merge_equal_equipment_lines,
-            skipped_seconds=frozenset(
-                seconds_label(value) for value in settings.skip_sample_seconds
-            ),
+            skipped_seconds=skipped,
             max_utility_targets=settings.max_utility_targets,
             max_kill_areas=settings.max_kill_areas,
         )
 
     @classmethod
-    def off(cls) -> "_Pruning":
+    def off(cls, *, skipped_seconds: frozenset[str] = frozenset()) -> "_Pruning":
         """Pruning off: the report is the one that was there before Story
         2.13.
+
+        Args:
+            skipped_seconds: Rule 3, which is not pruning and therefore is
+                not switched off with the rest. The default is the empty set,
+                so the name still tells the truth on its own.
         """
         return cls(
             drop_saturated=False,
             merge_equal=False,
-            skipped_seconds=frozenset(),
+            skipped_seconds=skipped_seconds,
             max_utility_targets=0,
             max_kill_areas=0,
         )
@@ -2277,12 +2303,19 @@ def _round_type_suffix(anomaly: Anomaly) -> str:
 
 
 def _anomaly_round_text(anomaly: Anomaly, entry: AnomalyRound) -> str:
-    """One round's observation: when, how many and from where.
+    """One round's observation: how many, where from and from where.
 
     The round number first, because the scout's next act is to open that
     round in the demo. The round type is included only for crunch and stack:
     for an advance it is in the label already, and the same word is not
     written twice on the same row.
+
+    **The row no longer says when** (Story 4.5). It used to name the sample
+    points, and that was the last place where ``[parse].snapshot_seconds``
+    reached the reader: the grid is now a dense internal series, so the same
+    round would read ``12/15/18/21/24 s kohdalla`` -- a sentence about the
+    settings file rather than about the opponent. See
+    :func:`_anomaly_points_text` for what replaced it.
 
     **A stack's player count is a fraction and not a number.** "4 players"
     says nothing about the anomaly without the number alive: four out of five
@@ -2327,28 +2360,55 @@ def _anomaly_round_text(anomaly: Anomaly, entry: AnomalyRound) -> str:
 
 
 def _anomaly_points_text(entry: AnomalyRound) -> str:
-    """The round's sample points with their counts.
+    """How many players the round was seen with -- **without the seconds**.
 
-    **A number belongs to its moment.** When the sample points have different
-    counts, each gets its own
-    (``5/5 pelaajaa 15 s ja 4/5 pelaajaa 30 s kohdalla``); when the counts
-    are the same, they are collapsed into one
-    (``4/5 pelaajaa 15 ja 30 s kohdalla``). Collapsing is safe only because
-    the condition compares **all** the counts: the row used to set the
-    round's maximum for every sample point, and measured, it claimed five
-    players on Inferno round 2 at 30 s as well, where there was one.
+    **Sample points are a tool for forming the analysis, not the analysis.**
+    The product owner, 2026-09-13 and again 2026-09-21: *"Mitta pisteitä ei
+    tule laittaa varmaan lopulliseen raporttiin vaan ne ovat työkalu
+    muodostaa analyysi raporttiin."* Since Story 4.5
+    ``[parse].snapshot_seconds`` is a dense internal series, so a list of
+    grid seconds is a statement about the settings file: the same round read
+    ``15 ja 30 s kohdalla`` on four points and would read
+    ``12/15/18/21/24 s kohdalla`` on fourteen, although the opponent did the
+    same thing in both.
+
+    **What replaced the enumeration is an upper bound, not a peak dressed up
+    as a fact.** The rule is overturned, not edited: the old docstring argued
+    that *"a number belongs to its moment"*, and it was right about the
+    hazard it named -- the row before it took the round's maximum and
+    attached it to **every** sample point, claiming five players on Inferno
+    round 2 at 30 s where there was one. Naming the seconds was one way to
+    stop that. Dropping them is another, and it is the one that survives a
+    dense grid: with no moment on the row, no count is attached to a moment
+    it was not observed at. So
+
+    * when every sample point of the round saw the same count, that count is
+      the observation (``4/5 pelaajaa``);
+    * when they differ, the row says ``enintään`` and the largest
+      (``enintään 4 pelaajaa``) -- a bound over the round's observed moments,
+      which is true whatever the grid's density.
+
+    **The number of moments is not written either**, and for the same reason
+    the seconds are not: it counts sample points. Measured 2026-09-13, the
+    stack's hits went 69 -> 396 on the same archive when the grid went from 4
+    points to 22, while the rounds they sit on went 54 -> 82. A count of
+    moments would be the same figure in a different coat.
+
+    **A stack has exactly one point** (it reads ``stack_sample_s``), so its
+    row always takes the first branch and the fraction is a real observation
+    from a real moment.
     """
     counts = {(point.players, point.alive) for point in entry.points}
     if len(counts) == 1:
         players, alive = counts.pop()
-        seconds = _seconds_list([point.sample_t_s for point in entry.points])
-        return f"{_players_of(players, alive)} {seconds} s kohdalla"
-    parts = [
-        f"{_players_of(point.players, point.alive)} "
-        f"{_seconds(point.sample_t_s)} s"
-        for point in entry.points
-    ]
-    return f"{_join_fi(parts)} kohdalla"
+        return _players_of(players, alive)
+    # The largest crowd of the round, ties broken by the **most** alive: of
+    # two moments with four players, the one with five alive is the defence
+    # choosing to be there, and the one with four alive is what was left of
+    # it. The stronger claim is the choice, and picking it deliberately keeps
+    # the tie-break from depending on the order the points arrive in.
+    peak = max(entry.points, key=lambda point: (point.players, point.alive or 0))
+    return f"enintään {_players_of(peak.players, peak.alive)}"
 
 
 def _players_of(players: int, alive: int | None) -> str:
@@ -2387,11 +2447,6 @@ def _orientation_text(anomaly: Anomaly) -> str:
 def _share(value: float) -> str:
     """A share to two decimal places with a Finnish comma."""
     return f"{value:.2f}".replace(".", ",")
-
-
-def _seconds_list(values: Sequence[float]) -> str:
-    """``[15.0, 30.0] -> '15 ja 30'``."""
-    return _join_fi([_seconds(value) for value in values])
 
 
 def _areas_text(areas: Sequence[str]) -> str:
@@ -3370,11 +3425,14 @@ def _pruning_legend(flags: _Flags, settings: ReportSettings) -> list[str]:
         notes.append(
             f"**Näytepistettä {samples} ei kirjoiteta tähän raporttiin.** "
             "Puuttuva näytepiste ei tarkoita puuttuvaa havaintoa: se on "
-            "report.jsonissa ja parsituissa tauluissa sellaisenaan, eikä "
-            "[parse].snapshot_seconds ole muuttunut -- kyse on vain siitä, "
-            "tulostetaanko rivi. Myöhäinen näytepiste kertoo eloonjääneistä "
-            f"eikä asetelmasta. {exception} Asetus: "
-            "[report].skip_sample_seconds."
+            "report.jsonissa ja parsituissa tauluissa sellaisenaan -- kyse "
+            "on vain siitä, tulostetaanko rivi. Säännöt lukevat tiheää "
+            "näytepistesarjaa, jotta ne näkisivät pelaajien liikkeen; "
+            "raportti kertoo mitä kierroksella tapahtui eikä missä kukin oli "
+            "kunkin sekunnin kohdalla. Tämä on ainoa näistä säännöistä, "
+            "joka koskee myös suojattuja kierrostyyppejä: se ei karsi riviä "
+            "pois vaan pitää näytepisteruudukon raportin ulkopuolella. "
+            "Asetus: [report].skip_sample_seconds."
         )
     if flags.utility_targets_capped:
         notes.append(

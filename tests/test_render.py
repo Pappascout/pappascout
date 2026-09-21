@@ -2911,7 +2911,7 @@ GOLDEN = """\
 ## Poikkeamat
 
 - CT-eteneminen (`de_nuke`, CT-puoli, eco): Lobby (1/4 kierroksesta, T-osuus 0,89 alueen 64 havainnosta)
-  - kierros 23: 2 pelaajaa 30 s kohdalla
+  - kierros 23: 2 pelaajaa
 
 ## `de_nuke` -- 4 kierrosta, 1 demo
 
@@ -3493,7 +3493,7 @@ def test_an_advance_line_carries_area_sample_and_orientation() -> None:
 def test_the_round_line_carries_the_round_number() -> None:
     """The scout's next act is to open that round in the demo."""
     text = anomaly_text(render(report([pistol_map()], anomalies=[anomaly()])))
-    assert "  - kierros 18: 2 pelaajaa 30 s kohdalla" in text
+    assert "  - kierros 18: 2 pelaajaa" in text
 
 
 def test_a_crunch_line_names_its_source_areas_per_round() -> None:
@@ -3523,7 +3523,7 @@ def test_a_crunch_line_names_its_source_areas_per_round() -> None:
     )
     assert "Crunch (`de_ancient`, CT-puoli, havaittu: eco): Middle" in text
     assert (
-        "  - kierros 2 (eco): 5 pelaajaa 15 s kohdalla, yhtä aikaa "
+        "  - kierros 2 (eco): 5 pelaajaa, yhtä aikaa "
         "suunnista Arch ja TopofMid"
     ) in text
 
@@ -3560,8 +3560,11 @@ def test_two_crunch_rounds_never_merge_their_directions() -> None:
         )
     )
     assert "2/4 kierroksesta" in text
-    assert "kierros 3 (eco): 2 pelaajaa 15 s kohdalla, yhtä aikaa suunnista Alley ja BombsiteB" in text
-    assert "kierros 10 (default): 3 pelaajaa 15 s kohdalla, yhtä aikaa suunnista Arch, LowerTunnel ja TopofMid" in text
+    assert "kierros 3 (eco): 2 pelaajaa, yhtä aikaa suunnista Alley ja BombsiteB" in text
+    assert (
+        "kierros 10 (default): 3 pelaajaa, yhtä aikaa suunnista Arch, "
+        "LowerTunnel ja TopofMid"
+    ) in text
     # The union of four directions is nowhere.
     assert "Alley, BombsiteB, Arch" not in text
 
@@ -3585,7 +3588,11 @@ def test_a_stack_line_names_the_site_its_group_and_the_survivors() -> None:
     assert "Stack (`de_ancient`, CT-puoli, havaittu: eco): BombsiteB" in text
     assert "1/9 kierroksesta" in text
     assert "B-siten ryhmässä" in text
-    assert "  - kierros 13 (eco): 4/5 pelaajaa 15 s kohdalla" in text
+    assert "  - kierros 13 (eco): 4/5 pelaajaa" in text
+    # The sample point is NOT on the row (Story 4.5). The rule still reads
+    # 15 s and the legend still says so; what is gone is the seconds in the
+    # round row, where a dense grid would have written a list of them.
+    assert "kohdalla" not in text
     # There is no T share, because it was not measured.
     assert "T-osuus" not in text
 
@@ -3622,7 +3629,7 @@ def test_a_stack_round_row_names_the_areas_the_crowd_is_on() -> None:
     )
     assert "Stack (`de_ancient`, CT-puoli, havaittu: eco): BackofB" in text
     assert (
-        "  - kierros 4 (eco): 4/5 pelaajaa 15 s kohdalla, alueilla BackofB ja "
+        "  - kierros 4 (eco): 4/5 pelaajaa, alueilla BackofB ja "
         "BombsiteB"
     ) in text
 
@@ -3632,7 +3639,8 @@ def test_a_one_area_stack_row_does_not_repeat_the_area() -> None:
 
     The alternative was measured against the report's own rows and rejected:
     "Alley ... alueella Alley" says the same word twice on a row whose whole
-    job is the round number, the fraction and the moment.
+    job is the round number and the fraction. (The moment was on it too
+    until Story 4.5 took it off.)
     """
     text = anomaly_text(
         render(
@@ -3657,7 +3665,7 @@ def test_a_one_area_stack_row_does_not_repeat_the_area() -> None:
         )
     )
     assert "havaittu: eco): Alley" in text
-    assert "  - kierros 14 (eco): 5/5 pelaajaa 15 s kohdalla" in text
+    assert "  - kierros 14 (eco): 5/5 pelaajaa" in text
     assert "alueella Alley" not in text
     assert "alueilla" not in text
 
@@ -3731,8 +3739,8 @@ def test_all_five_alive_reads_as_five_of_five() -> None:
             )
         )
     )
-    assert "  - kierros 2 (eco): 5/5 pelaajaa 30 s kohdalla" in text
-    assert "  - kierros 7 (eco): 4/5 pelaajaa 6 s kohdalla" in text
+    assert "  - kierros 2 (eco): 5/5 pelaajaa" in text
+    assert "  - kierros 7 (eco): 4/5 pelaajaa" in text
 
 
 def test_the_stack_rows_sit_in_the_same_chapter_as_the_other_rules() -> None:
@@ -3839,8 +3847,21 @@ def test_the_advance_round_line_omits_the_round_type() -> None:
     assert "kierros 18 (eco)" not in text
 
 
-def test_several_sample_points_are_listed_as_a_finnish_list() -> None:
-    """The row is read as a sentence, so the last separator is "ja"."""
+def test_the_round_row_never_enumerates_the_sample_points() -> None:
+    """Story 4.5: the sample points are a tool, not the report's content.
+
+    This row used to list them ("15 ja 30 s kohdalla"), and that was the last
+    place ``[parse].snapshot_seconds`` reached the reader. The grid is now a
+    dense internal series, so the same round would read
+    "12/15/18/21/24 s kohdalla" -- a sentence about the settings file rather
+    than about the opponent.
+
+    **A negative guard, and deliberately a wide one.** It does not search for
+    the old phrasing: a row that wrote the seconds some other way would slip
+    past that and still be the defect. It searches for the seconds
+    themselves, in a fixture whose two sample points are numbers that appear
+    nowhere else on the row.
+    """
     text = anomaly_text(
         render(
             report(
@@ -3849,7 +3870,11 @@ def test_several_sample_points_are_listed_as_a_finnish_list() -> None:
             )
         )
     )
-    assert "15 ja 30 s kohdalla" in text
+    row = text.split("- kierros 18:")[1].splitlines()[0]
+    assert row.strip() == "2 pelaajaa"
+    assert "15" not in row
+    assert "30" not in row
+    assert "kohdalla" not in text
 
 
 def test_two_demos_give_the_same_area_two_shares() -> None:
@@ -3894,7 +3919,7 @@ def test_two_demos_make_the_round_line_name_its_demo() -> None:
             )
         )
     )
-    assert "kierros 1: 2 pelaajaa 30 s kohdalla -- `demo-a`" in text
+    assert "kierros 1: 2 pelaajaa -- `demo-a`" in text
 
 
 def test_one_demo_leaves_the_identifier_out_of_the_round_line() -> None:
@@ -3905,12 +3930,20 @@ def test_one_demo_leaves_the_identifier_out_of_the_round_line() -> None:
     assert DEMO_ID not in text
 
 
-def test_each_sample_point_carries_its_own_player_count() -> None:
-    """**The maximum must not come back to the row.**
+def test_differing_counts_read_as_an_upper_bound() -> None:
+    """**The maximum must not come back as a per-moment claim.**
 
     Measured, MatureMayhem Anubis round 4: at 15 s five players out of five,
-    at 30 s four. As one maximum the row read "5/5 pelaajaa 15 ja 30 s
-    kohdalla" -- a claim about data that does not exist.
+    at 30 s four. The row once read "5/5 pelaajaa 15 ja 30 s kohdalla" -- the
+    maximum attached to **both** moments, a claim about data that does not
+    exist. That was fixed by giving each moment its own number; Story 4.5
+    cannot do that, because there are no moments on the row any more.
+
+    What it says instead is ``enintään``: a bound over the round's observed
+    moments, which is as true at fourteen sample points as at four. The
+    defect the older test guarded against is still guarded -- 5/5 must not
+    stand as the round's count -- it is refused by the word now rather than
+    by the seconds.
     """
     text = anomaly_text(
         render(
@@ -3943,17 +3976,20 @@ def test_each_sample_point_carries_its_own_player_count() -> None:
             )
         )
     )
-    assert (
-        "  - kierros 4 (eco): 5/5 pelaajaa 15 s ja 4/5 pelaajaa 30 s kohdalla"
-    ) in text
-    assert "5/5 pelaajaa 15 ja 30 s kohdalla" not in text
+    assert "  - kierros 4 (eco): enintään 5/5 pelaajaa" in text
+    # The bound is marked as one. An unmarked "5/5 pelaajaa" would be the
+    # old defect in new clothes: the peak read as the round's observation.
+    assert "  - kierros 4 (eco): 5/5 pelaajaa" not in text
+    assert "kohdalla" not in text
 
 
-def test_an_advance_over_two_sample_points_keeps_both_counts() -> None:
+def test_an_advance_over_two_sample_points_reads_as_an_upper_bound() -> None:
     """The same fault concerned all three rules, not only the stack.
 
     Measured, MatureMayhem Inferno round 2: at 15 s five players in Middle,
-    at 30 s **one**. The row read "5 pelaajaa 15 ja 30 s kohdalla".
+    at 30 s **one**. The row read "5 pelaajaa 15 ja 30 s kohdalla", which
+    claimed five at a moment where there was one. It now says at most five,
+    which is what was observed.
     """
     text = anomaly_text(
         render(
@@ -3976,15 +4012,17 @@ def test_an_advance_over_two_sample_points_keeps_both_counts() -> None:
             )
         )
     )
-    assert "  - kierros 2: 5 pelaajaa 15 s ja 1 pelaaja 30 s kohdalla" in text
+    assert "  - kierros 2: enintään 5 pelaajaa" in text
+    assert "  - kierros 2: 5 pelaajaa" not in text
 
 
-def test_equal_counts_still_collapse_into_one_phrase() -> None:
-    """The collapsing stays when the numbers really are the same.
+def test_equal_counts_are_stated_without_a_bound() -> None:
+    """When every moment saw the same count, that count is an observation.
 
-    The condition compares **all** the numbers, so the collapsing can no
-    longer hide a difference; without it every row would list the same number
-    twice.
+    The condition compares **all** the numbers, so ``enintään`` appears only
+    where the moments really differ. Written on every row it would turn an
+    observation into a bound and lose the difference between the two -- the
+    mirror image of the fault the bound exists to prevent.
     """
     text = anomaly_text(
         render(
@@ -4007,7 +4045,8 @@ def test_equal_counts_still_collapse_into_one_phrase() -> None:
             )
         )
     )
-    assert "  - kierros 4 (eco): 4/5 pelaajaa 15 ja 30 s kohdalla" in text
+    assert "  - kierros 4 (eco): 4/5 pelaajaa" in text
+    assert "enintään" not in text
 
 
 def test_a_stack_over_two_demos_also_names_them() -> None:
@@ -4048,8 +4087,8 @@ def test_a_stack_over_two_demos_also_names_them() -> None:
             )
         )
     )
-    assert "kierros 13 (eco): 4/5 pelaajaa 15 s kohdalla -- `demo-a`" in text
-    assert "kierros 16 (eco): 4/5 pelaajaa 30 s kohdalla -- `demo-b`" in text
+    assert "kierros 13 (eco): 4/5 pelaajaa -- `demo-a`" in text
+    assert "kierros 16 (eco): 4/5 pelaajaa -- `demo-b`" in text
 
 
 def test_a_small_sample_anomaly_is_marked_not_hidden() -> None:
@@ -4309,7 +4348,7 @@ def test_a_single_player_is_not_written_in_the_plural() -> None:
             )
         )
     )
-    assert "kierros 18: 1 pelaaja 30 s kohdalla" in text
+    assert "kierros 18: 1 pelaaja" in text
 
 
 def test_every_anomaly_rule_has_a_finnish_name_in_the_view() -> None:
@@ -5124,10 +5163,22 @@ def test_a_named_sample_point_can_be_left_out() -> None:
 
 
 def test_the_legend_says_which_sample_point_is_missing_and_why() -> None:
+    """The paragraph names the row, the reason and the setting.
+
+    Since Story 4.5 the reason is a different one and the paragraph says so:
+    the rules read a dense series so that they see the players move, and the
+    report says what happened in the round rather than where everyone was at
+    each second. The claim it used to make -- that
+    ``[parse].snapshot_seconds`` has not changed -- is gone, because it is
+    exactly what did change.
+    """
     legend = section_text(render(pruning_report(), SKIP_45), "Lukuohje")
     assert "Näytepistettä 45 s ei kirjoiteta tähän raporttiin" in legend
-    assert "[parse].snapshot_seconds ole muuttunut" in legend
+    assert "tulostetaanko rivi" in legend
     assert "[report].skip_sample_seconds" in legend
+    # The refuted sentence is gone rather than reworded: it said the parse
+    # grid had not moved, and it has.
+    assert "[parse].snapshot_seconds ole muuttunut" not in legend
 
 
 def test_the_legend_does_not_quote_one_sample_points_numbers_for_another() -> None:
@@ -5486,23 +5537,41 @@ def test_the_legend_names_the_limits_and_their_settings() -> None:
 # --- The protected round types ------------------------------------------------
 
 
-def test_the_pistol_block_is_not_pruned_by_any_rule() -> None:
+def test_the_pistol_block_is_not_pruned_by_any_pruning_rule() -> None:
     """The spec's Always rule: on a pistol round the number is a buy
     observation.
 
-    One test for all five rules, because the claim is one: the same block, in
-    which every rule would hit, is identical both with the default settings
-    (and rule 3 on) and with pruning entirely off.
+    One test for the four rules that prune, because the claim is one: the
+    same block, in which every one of them would hit, is identical with the
+    delivered settings and with pruning entirely off.
+
+    **Rule 3 is compared separately, because Story 4.5 took it out of the
+    set.** It no longer preserves a row when it is switched off -- it prints
+    the internal sample-point grid, fourteen rows per block on this
+    archive -- so leaving it on here is not a weakening of the protection.
+    The comparison is therefore against "pruning off **but** rule 3 on",
+    which is the exact claim: everything the protection covers is untouched,
+    and the one thing it no longer covers is.
     """
     pruned = block(render(pruning_report(), SKIP_45), "Pistooli")
-    plain = block(render(pruning_report(), NO_PRUNING), "Pistooli")
+    plain = block(
+        render(
+            pruning_report(),
+            NO_PRUNING.model_copy(update={"skip_sample_seconds": [45.0]}),
+        ),
+        "Pistooli",
+    )
     assert pruned == plain
     # And by name, so that the rows cannot vanish from both at once.
     assert "aseistettuja ostoajan lopussa: 5 (2/2 kierroksesta)" in pruned
     assert "panssaroituja ostoajan lopussa: 5 (2/2 kierroksesta)" in pruned
-    assert "45 s:" in pruned
     assert "CTSpawn -> Palace" in pruned
     assert "Window (1/8 taposta)" in pruned
+    # Rule 3 reaches this block, and that is the change. Without the
+    # assertion the comparison above would also pass if rule 3 had stopped
+    # working altogether.
+    assert "45 s:" not in pruned
+    assert "45 s:" in block(render(pruning_report(), NO_PRUNING), "Pistooli")
 
 
 def test_an_anomaly_block_is_protected_because_the_line_is_the_anomaly() -> None:
@@ -5591,11 +5660,23 @@ def test_every_pruning_paragraph_says_the_exception_out_loud() -> None:
     says the exception out loud. The claim is driven from
     ``PROTECTED_ROUND_TYPES``, so a sixth protected type or a sixth rule
     inherits the check.
+
+    **Rule 3's paragraph must NOT carry the sentence**, and that is asserted
+    here rather than left out. Since Story 4.5 rule 3 applies on a protected
+    round type too, so the exception sentence would be a claim the same
+    report refutes -- the very fault this test exists to catch, pointing the
+    other way.
     """
     legend = section_text(render(pruning_report(), SKIP_45), "Lukuohje")
     paragraphs = [row for row in legend.splitlines() if "[report]." in row]
     assert len(paragraphs) == 5
+    rule_three = [row for row in paragraphs if "skip_sample_seconds" in row]
+    assert len(rule_three) == 1
     for paragraph in paragraphs:
+        if paragraph in rule_three:
+            assert "Karsinta ei koske näitä kierrostyyppejä" not in paragraph
+            assert "koskee myös suojattuja kierrostyyppejä" in paragraph
+            continue
         assert "Karsinta ei koske näitä kierrostyyppejä" in paragraph
         for round_type_name in PROTECTED_ROUND_TYPES:
             assert ROUND_TYPE_FI[round_type_name] in paragraph
@@ -5668,6 +5749,96 @@ def test_the_kept_block_is_the_same_block_as_without_pruning() -> None:
     kept = block(render(entry), "Default")
     plain = block(render(entry, NO_PRUNING), "Default")
     assert kept == plain + f"\n- *{_PRUNING_KEPT_THE_BLOCK}*"
+
+
+def test_a_skipped_sample_point_survives_a_block_it_would_empty() -> None:
+    """The one place an added sample point can still reach the page, and it
+    is a decision rather than an oversight.
+
+    Rule 3 now applies on a protected round type (Story 4.5), but it is still
+    subject to the older rule that a block pruning would empty is returned
+    unpruned (Story 2.13's "Ask First": an empty block is suppression). When
+    the block's **only** surviving row is a sample point the settings skip,
+    the two rules meet, and the row is written with the note that says why.
+
+    **Why this way round and not the other.** Both answers cost something,
+    and the cost was measured on the real archive rather than argued: across
+    the two reports exactly one row is affected. Dropping it would leave the
+    block with its "nothing repeated on all N rounds" note -- and that
+    sentence would be **false**, because something did repeat, at a sample
+    point the reader cannot see. A row the reader does not recognise, next to
+    a note explaining that this block was not pruned, is the lesser harm; a
+    false sentence with nothing beside it is not.
+
+    Pinned here so that the next reader finds a decision and not an accident.
+    """
+    entry = report(
+        [
+            map_report(
+                "de_ancient",
+                [
+                    side(
+                        "CT",
+                        [
+                            round_type(
+                                "full",
+                                8,
+                                positions=[
+                                    position(
+                                        9.0, [area("BombsiteA", 8, {1: 8})], 8
+                                    )
+                                ],
+                                death_report=deaths(
+                                    first={f"Alue{n}": 1 for n in range(8)}
+                                ),
+                            )
+                        ],
+                    )
+                ],
+            )
+        ]
+    )
+    text = block(render(entry, ReportSettings(skip_sample_seconds=[9.0])), "Default")
+    assert "9 s: BombsiteA 1 (8/8 kierroksesta)" in text
+    assert _PRUNING_KEPT_THE_BLOCK in text
+    # And the other branch: with a second row to fall back on, the skipped
+    # sample point really does go. Without this the test above would pass for
+    # a rule 3 that had stopped working.
+    with_company = report(
+        [
+            map_report(
+                "de_ancient",
+                [
+                    side(
+                        "CT",
+                        [
+                            round_type(
+                                "full",
+                                8,
+                                positions=[
+                                    position(
+                                        9.0, [area("BombsiteA", 8, {1: 8})], 8
+                                    ),
+                                    position(
+                                        15.0, [area("Ramp", 8, {1: 8})], 8
+                                    ),
+                                ],
+                                death_report=deaths(
+                                    first={f"Alue{n}": 1 for n in range(8)}
+                                ),
+                            )
+                        ],
+                    )
+                ],
+            )
+        ]
+    )
+    other = block(
+        render(with_company, ReportSettings(skip_sample_seconds=[9.0])), "Default"
+    )
+    assert "9 s:" not in other
+    assert "15 s: Ramp 1 (8/8 kierroksesta)" in other
+    assert _PRUNING_KEPT_THE_BLOCK not in other
 
 
 def test_the_kept_block_does_not_undo_a_shortened_row() -> None:
@@ -5809,11 +5980,12 @@ def test_the_delivered_defaults_shorten_the_report() -> None:
     # because the threshold dropped it already -- and the 45 s row stays,
     # because rule 3 is off by default.
     assert len(plain) - len(delivered) == 2
-    # With rule 3 on the sample point goes too: one row from the eco block,
-    # the pistol block is protected and the default block's row was below the
+    # With rule 3 on the sample point goes too: one row from the eco block
+    # and one from the pistol block -- the protection does not cover rule 3
+    # since Story 4.5 -- while the default block's row was below the pattern
     # threshold already.
     with_rule_three = content_rows(render(pruning_report(), SKIP_45))
-    assert len(delivered) - len(with_rule_three) == 1
+    assert len(delivered) - len(with_rule_three) == 2
 
 
 # --- Story 2.15: the retro's consistency fixes -----------------------------------

@@ -655,9 +655,12 @@ class Position(_Node):
     There are two kinds of sample point, and ``sample_kind`` tells them apart:
 
     ``time``
-        The ``[parse].snapshot_seconds`` figure as it stands (6, 15, 30, 45 s),
-        the same on every round and therefore comparable. ``seconds`` is that
-        figure.
+        The ``[parse].snapshot_seconds`` figure as it stands, the same on
+        every round and therefore comparable. ``seconds`` is that figure.
+        The grid is a **dense internal series** (Story 4.5) and the report
+        prints only the points ``[report].skip_sample_seconds`` leaves
+        through, so the number of these in ``report.json`` is not the number
+        of rows a reader sees.
     ``first_contact``
         The round's first cross-side hit. The moment is different on every
         round, so ``seconds`` is ``null`` and ``seconds_median`` gives the
