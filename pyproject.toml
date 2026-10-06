@@ -15,6 +15,7 @@ dependencies = [
     "requests>=2.34.2",
     "tenacity>=9.1.4",
     "zstandard>=0.25.0",
+    "pillow>=12.3.0",
 ]
 
 [project.scripts]
