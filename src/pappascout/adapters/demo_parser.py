@@ -1158,6 +1158,95 @@ class Demoparser2Adapter:
             self._header_missing_reason = None
             return self._header_map_name(parser, path)
 
+    def read_tracks(
+        self, path: Path, freeze_end_ticks: Sequence[int], step_ticks: int
+    ) -> tuple[pl.DataFrame, pl.DataFrame]:
+        """Story 5.2 PROTOTYPE: every player's position every ``step_ticks``
+        ticks from each given freeze end to its round's end, and every smoke
+        and fire with its exact window.
+
+        Returns ``(tracks, utility)``. ``tracks`` is a row per (tick, player):
+        ``freeze_end_tick``, ``tick``, ``player_id``, ``x``, ``y``, ``z``,
+        ``alive``. ``utility`` is a row per smoke or fire: ``kind``
+        (``smoke`` / ``fire``), ``start_tick``, ``end_tick``, ``player_id``,
+        ``x``, ``y``, ``z`` -- the burst and the expiry the game itself
+        records (``smokegrenade_detonate`` / ``_expired``,
+        ``inferno_startburn`` / ``_expire``), paired by entity id.
+        """
+        # ponytail: a prototype read beside parse; phase 2 decides whether it
+        # moves into _parse (the cloud read already holds every tick).
+        path = Path(path)
+        with readable_demo(path) as demo_path:
+            parser = self._open(demo_path, path)
+            ends = [e["tick"] for e in self._round_ends(parser, path)]
+            wanted: list[int] = []
+            owner: dict[int, int] = {}
+            for start in freeze_end_ticks:
+                end = min((e for e in ends if e > start), default=None)
+                if end is None:
+                    continue
+                for tick in range(start, end + 1, step_ticks):
+                    wanted.append(tick)
+                    owner[tick] = start
+            frame = parser.parse_ticks([_X, _Y, _Z, _LIFE_STATE], ticks=wanted)
+            tracks = pl.from_pandas(
+                frame[["tick", "steamid", _X, _Y, _Z, _LIFE_STATE]]
+            ).select(
+                pl.col("tick")
+                .replace_strict(owner, return_dtype=pl.Int64)
+                .alias("freeze_end_tick"),
+                pl.col("tick"),
+                pl.col("steamid").cast(pl.Utf8).alias("player_id"),
+                pl.col(_X).alias("x"),
+                pl.col(_Y).alias("y"),
+                pl.col(_Z).alias("z"),
+                (pl.col(_LIFE_STATE) == _ALIVE).alias("alive"),
+            )
+            utility = []
+            for kind, begin, finish in (
+                ("smoke", "smokegrenade_detonate", "smokegrenade_expired"),
+                ("fire", "inferno_startburn", "inferno_expire"),
+            ):
+                starts = self._event(parser, begin, path)
+                stops = self._event(parser, finish, path)
+                if starts is None:
+                    continue
+                stop_by_entity: dict[int, list[int]] = defaultdict(list)
+                for row in [] if stops is None else stops.to_dict("records"):
+                    stop_by_entity[int(row["entityid"])].append(int(row["tick"]))
+                for row in starts.to_dict("records"):
+                    tick = int(row["tick"])
+                    utility.append(
+                        {
+                            "kind": kind,
+                            "start_tick": tick,
+                            "end_tick": min(
+                                (
+                                    t
+                                    for t in stop_by_entity[int(row["entityid"])]
+                                    if t > tick
+                                ),
+                                default=None,
+                            ),
+                            "player_id": _as_str(row.get("user_steamid")),
+                            "x": _as_float(row.get("x")),
+                            "y": _as_float(row.get("y")),
+                            "z": _as_float(row.get("z")),
+                        }
+                    )
+        return tracks, pl.DataFrame(
+            utility,
+            schema={
+                "kind": pl.Utf8,
+                "start_tick": pl.Int64,
+                "end_tick": pl.Int64,
+                "player_id": pl.Utf8,
+                "x": pl.Float64,
+                "y": pl.Float64,
+                "z": pl.Float64,
+            },
+        )
+
     def parse_demo(
         self, path: Path, sample_seconds: Sequence[float]
     ) -> DemoTables:
