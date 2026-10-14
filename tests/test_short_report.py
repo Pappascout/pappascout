@@ -464,8 +464,10 @@ def test_the_line_names_own_smokes_and_fires_only() -> None:
     [(1.95, True), (1.96, True), (1.984, True), (1.99, False), (2.0, False)],
 )
 def test_the_fire_cut_is_at_1_99_s(landed: float, kept: bool) -> None:
-    events = grenade(1, "molotov", 5.0, 5.0 + landed, "Heaven")
-    s = one([row("pistol")], LOBBY, events=events)
+    # Thrown at 0 s, so the landing is the throw-to-detonation time exactly.
+    events = grenade(1, "molotov", 0.0, landed, "Heaven")
+    # A death at 9 s puts the picture at 6 s, inside the fire's burn.
+    s = one([row("pistol")], LOBBY, events=events, deaths=[death("b", 9.0)])
     assert bool(s.utility) is kept and bool(s.grenades) is kept
 
 
@@ -788,10 +790,12 @@ def _built(tmp_path: Path, image: bytes | None, demos=None):
                            t_s=1.0)
         smoke[1]["t_s"] = 30.0
         _append(archive, demo, "events", events_frame(smoke))
+        # Killed by no player (a fall), so only the both-teams table holds
+        # it: the stage's lineup filter keeps a row whose victim or attacker
+        # is the scouted team's.
         _append(archive, demo, "deaths", deaths_frame([death_row(
             demo, 1, victim=f"{OPPONENT}-p2", victim_lineup=OPPONENT,
-            victim_side="CT", attacker=f"{TEAM}-p1", attacker_lineup=TEAM,
-            attacker_side="T", t_s=5.0)]))
+            victim_side="CT", attacker=None, t_s=5.0)]))
     aggregate_run(archive)
     report = Report.model_validate_json(
         archive.report_json(TEAM).read_text(encoding="utf-8")
@@ -828,6 +832,78 @@ def test_aggregate_keeps_each_maps_rounds_in_its_demo_order(
                   if (r.side, r.round_type) == ("T", "pistol")]
         assert rounds == demos[:3]
         assert {r.map_demo_id for r in m.short_rounds} <= set(demos)
+
+
+def test_with_short_rounds_follows_the_reports_own_demo_order(
+    tmp_path: Path,
+) -> None:
+    """O02: the order is the report's ``played_maps``, not the demo id."""
+    from pappascout.domain.short_report import with_short_rounds
+
+    archive, report = _built(tmp_path, None, {"Nuke_vs_a": "de_nuke",
+                                              "Nuke_vs_b": "de_nuke"})
+    m = report.maps[0]
+    flipped = report.model_copy(update={"maps": [m.model_copy(update={
+        "played_maps": list(reversed(m.played_maps))})]})
+    demos = [p.map_demo_id for p in flipped.maps[0].played_maps]
+
+    def parsed(name: str) -> list[dict]:
+        return [
+            r
+            for d in demos
+            for r in pl.read_parquet(archive.parsed_table(d, name)).to_dicts()
+        ]
+
+    rebuilt = with_short_rounds(
+        flipped,
+        classified=[
+            r
+            for d in demos
+            for r in pl.read_parquet(archive.classified(TEAM, d)).to_dicts()
+        ],
+        ticks=parsed("ticks"),
+        events=parsed("events"),
+        deaths=parsed("deaths"),
+        callouts=load_callouts(
+            load_settings(REAL_SETTINGS, env_files=()).league.map_pool
+        ),
+    )
+    pistols = [r.map_demo_id for r in rebuilt.maps[0].short_rounds
+               if (r.side, r.round_type) == ("T", "pistol")]
+    assert pistols == demos == ["Nuke_vs_b", "Nuke_vs_a"]
+
+
+def test_the_report_is_built_whole_or_not_at_all(tmp_path: Path) -> None:
+    """M16: ``None`` is not built and ``[]`` built; one map cannot differ."""
+    _, report = _built(tmp_path, None)
+    data = report.model_dump()
+    unbuilt = dict(data, short_report=None)
+    with pytest.raises(ValueError, match="does not agree"):
+        Report.model_validate(unbuilt)
+    unbuilt["maps"] = [dict(m, short_rounds=None) for m in data["maps"]]
+    with pytest.raises(ValueError, match="does not agree"):
+        Report.model_validate(unbuilt)  # the picture is still there
+    unbuilt["maps"] = [dict(m, short_rounds=None, picture=None)
+                       for m in data["maps"]]
+    assert Report.model_validate(unbuilt).short_report is None
+    half = dict(data, maps=[dict(m, short_rounds=None) for m in data["maps"]])
+    with pytest.raises(ValueError, match="does not agree"):
+        Report.model_validate(half)
+
+
+def test_the_blocks_print_in_the_long_reports_order() -> None:
+    """R12: pistol, force, eco, half buy, default -- the long report's
+    ``ROUND_TYPE_ORDER``, whatever order the rules list them in."""
+    entry = PlayedMap(map_demo_id=DEMO, indexed=False, played_on=None,
+                      opponent=None)
+    rounds = [short(round_type=t, round_no=n)
+              for n, t in enumerate(["full", "half", "eco", "force", "pistol"], 1)]
+    m = MapReport.model_construct(map_name="de_x", played_maps=[entry],
+                                  short_rounds=rounds, picture=None)
+    html = "\n".join(_map_section(m, {}, RULES))
+    assert re.findall(r"<h4>(.*?)</h4>", html) == [
+        "PISTOOLI", "FORCE TAKUT", "ECO TAKUT", "PUOLIOSTOT", "DEFAULT"
+    ]
 
 
 def test_report_writes_the_short_report_beside_the_markdown(tmp_path: Path) -> None:
