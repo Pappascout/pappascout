@@ -494,17 +494,8 @@ def test_every_carried_band_is_carried_to_his_own_half_cells() -> None:
                 if not cells:
                     continue
                 found[(map_name, area, part.callout)] = cells
-                # The docstring's claim, asserted (the architect review): not
-                # inferred for the carried band. Since Story 4.31 a part may
-                # be inferred by another rule its source states: b rafters,
-                # by his "noin" on its leg's width.
-                noin = _noin_rule()
-                moved = noin["extent"].search(part.source) or noin["corner"].search(
-                    part.source
-                )
-                assert part.confidence != "inferred" or (
-                    moved and len(set(moved.groups())) > 1
-                ), part.callout
+                # The docstring's claim, asserted (the architect review).
+                assert part.confidence != "inferred", part.callout
                 banded = {r.cell for r in part.regions if r.z is not None}
                 assert cells <= banded, (part.callout, cells)
                 written = {
@@ -1598,7 +1589,7 @@ def _own_spots() -> re.Pattern:
         r"Its source writes the counts in one form, '([^'<]*)<n> <Area> and <m> "
         r"<Area>([^'<]*)'.*?the form is required on every map since Story 4\.31, "
         r"for every part whose own spots hold live ticks of several game areas and "
-        r"that is not named like one of them"
+        r"that is not named like an area of the map"
     )
     return re.compile(
         re.escape(form[1])
@@ -1607,20 +1598,20 @@ def _own_spots() -> re.Pattern:
     )
 
 
-def _no_split_and_tie() -> tuple[str, tuple[str, str]]:
+def _no_split_and_tie() -> tuple[str, str]:
     """AN AREA WITH NO SPLIT and A TIE (the header's majority clause, Story
-    4.31), read where they are written: the words a source says each in,
-    around the area it names."""
+    4.31), read where they are written: the words a source says each in --
+    after the area it names, for the first."""
     alone = _header_clause(
         r"AN AREA WITH NO SPLIT \(Story 4\.31\) counts but cannot host the place, "
-        r"so the place is built on the split that exists, and the source says so "
-        r"\('<Area>([^'<]*)'\)"
+        r"so the place is built on the split of a counted area that has one, and "
+        r"the source says so \('<Area>([^'<]*)'\)"
     )
     tie = _header_clause(
-        r"A TIE \(Story 4\.31\) is decided by the area whose split holds his "
-        r"cells, and the source says so \('([^'<]*)<Area>([^'<]*)'\)"
+        r"A TIE \(Story 4\.31\): where two areas hold the most, the place stays on "
+        r"the split it was built on, a known limit the source names \('([^']*)'\)"
     )
-    return alone[1], (tie[1], tie[2])
+    return alone[1], tie[1]
 
 
 def _part_and_split(map_name: str, callout: str):
@@ -1747,16 +1738,15 @@ def test_every_stated_junction_basis_is_what_the_archive_shows(key: str) -> None
                 assert found == int(n), (part.callout, area, found)
         # Story 4.30 (review round 1): the counts the majority clause rests
         # on, in the header's form -- the map's live ticks the part claims
-        # first, by game area -- are the archive's, every area of them, and
-        # the area holding most is the split's own.
+        # first, by game area -- are the archive's, every area of them.
         own = _own_spots().search(part.source)
         if own:
             stated = {a: int(n) for n, a in re.findall(r"(\d+) (\w+)", own[1])}
             assert stated == lies.get(part.callout, {}), (part.callout, lies.get(part.callout))
             # Story 4.31: the area holding most holds the place on its own
             # split; an area with no split cannot, and the source says so;
-            # a tie goes to the area whose split holds his cells.
-            alone, (tie_a, tie_b) = _no_split_and_tie()
+            # a tie stays where it was built, which the source names.
+            alone, tie = _no_split_and_tie()
             top = max(stated.values())
             tied = sorted(a for a, n in stated.items() if n == top)
             holding = [
@@ -1765,8 +1755,7 @@ def test_every_stated_junction_basis_is_what_the_archive_shows(key: str) -> None
                 and part.callout in {p.callout for p in table[a].split.parts}
             ]
             if len(tied) > 1:
-                assert len(holding) == 1, (part.callout, tied)
-                assert f"{tie_a}{holding[0]}{tie_b}" in part.source, part.callout
+                assert holding and tie in part.source, (part.callout, tied)
             decided = holding[0] if holding else tied[0]
             if table[decided].split is None:
                 assert f"{decided}{alone}" in part.source, (part.callout, decided)
@@ -1898,132 +1887,43 @@ def test_backsite_and_dark_pass_the_rule_on_a_level_he_does_not_name() -> None:
         assert f"edge {edge}" in part.source, callout
 
 
-def _noin_rule() -> dict:
-    """AN EXTENT HE HEDGES WITH 'NOIN' (the header, Story 4.30 for a corner
-    and Story 4.31 for every extent), read where it is written: the two
-    scales, the confidence a move gives, the two count forms, the words
-    that say a whole half-cell's size runs from an edge, and the words that
-    say his 'noin' hedges a place."""
-    rule = _header_clause(
-        r"AN EXTENT HE HEDGES WITH 'NOIN' .*? So the part is (\w+) where its "
-        r"hedged regions scaled by ([\d.]+) or by ([\d.]+) take other live ticks "
-        r"than his"
+#: The parts whose region words carry a hedge of his and that are inferred
+#: for a reading of the lead's, not for the hedge: hiekkasäkit's edge of a
+#: risteys of two (Story 4.26), b slope's end where the hill flattens, read
+#: from the heights (Story 4.26, A6), and minipit, built at the lower bound
+#: of his "vähän isompi" (Story 4.29, decision 4).
+_INFERRED_BESIDE_A_HEDGE = {
+    ("de_dust2", "hiekkasäkit"), ("de_dust2", "b slope"), ("de_inferno", "minipit")
+}
+
+
+def test_a_size_he_hedges_is_read_as_given() -> None:
+    """The header's A SIZE HE HEDGES (Story 4.31, his answer of 2026-10-14):
+    'noin' and the like are his best estimate on the grid, read as given, so
+    a part whose region words carry one is not made inferred by it. The
+    hedge words and the confidence are read from the header; the parts
+    inferred for another reading are a closed set."""
+    clause = _header_clause(
+        r"A SIZE HE HEDGES \(Story 4\.31[^)]*\): a size he hedges -- "
+        r"((?:'[^']+'(?:, )?)+) -- is his best estimate on the grid and is read "
+        r"as given; it does not "
+        r"make a part (\w+)"
     )
-    forms = _header_clause(
-        r"AN EXTENT HE HEDGES WITH 'NOIN' .*? a corner's as '([^<]*)<n>([^<]*)"
-        r"<m>([^<]*)<k>' and any other as '([^<]*)<n>([^<]*)<m>([^<]*)<k>'"
-    )
-    size = _header_clause(
-        r"AN EXTENT HE HEDGES WITH 'NOIN' .*? the source says which \('([^'<]*)"
-        r"right([^'<]*)'\)"
-    )
-    place = _header_clause(
-        r"AN EXTENT HE HEDGES WITH 'NOIN' .*? the source says so \('([^']*)'\) "
-        r"and no count is read"
-    )
-
-    def form(a: str, b: str, c: str) -> re.Pattern:
-        return re.compile(
-            re.escape(a) + r"(\d+)" + re.escape(b) + r"(\d+)" + re.escape(c) + r"(\d+)"
-        )
-
-    return {
-        "moved": rule[1],
-        "scales": (float(rule[2]), float(rule[3])),
-        "corner": form(*forms.groups()[:3]),
-        "extent": form(*forms.groups()[3:]),
-        "edge": re.compile(
-            re.escape(size[1]) + r"(left|right|top|bottom)" + re.escape(size[2])
-        ),
-        "place": place[1],
-    }
-
-
-def _scaled(region: CellRegion, factor: float, edge: str | None) -> CellRegion:
-    """A hedged region with its extent scaled: each range reaching an edge
-    of its half-cell, from that edge (a middle range stays); a crossing
-    box's size; a whole half-cell's width or height from ``edge``."""
-    from test_cell_split import _WHOLE
-
-    if region.crossing is not None:
-        return region.model_copy(update={"size": region.size * factor})
-
-    def from_edge(span: tuple[float, float], far: bool) -> tuple[float, float]:
-        depth = (span[1] - span[0]) * factor
-        return (span[1] - depth, span[1]) if far else (span[0], span[0] + depth)
-
-    if (region.x, region.y) == (_WHOLE, _WHOLE):
-        assert edge, region.words
-        axis = "x" if edge in ("left", "right") else "y"
-        far = edge in ("right", "bottom")
-        return region.model_copy(update={axis: from_edge(_WHOLE, far)})
-    update = {}
-    for axis in ("x", "y"):
-        span = getattr(region, axis)
-        if span != _WHOLE and (span[0] == 0.0 or span[1] == 1.0):
-            update[axis] = from_edge(span, span[1] == 1.0)
-    assert update, region.words
-    return region.model_copy(update=update)
-
-
-@pytest.mark.archive
-def test_an_extent_he_hedges_with_noin_is_ours_where_a_scaled_one_moves() -> None:
-    """The header's AN EXTENT HE HEDGES WITH 'NOIN' (Story 4.31, the lead's
-    decision 2): every region whose words carry his "noin" is found in the
-    table, not listed here; its part states the three counts in the
-    header's form (a corner's, or any other extent's) or says his "noin"
-    hedges a place. The counts are re-derived -- the map's live ticks on the
-    split's floor inside the hedged regions, each in its band, at his extent
-    and scaled by the header's two factors -- and the part has the header's
-    confidence exactly where a scaled extent takes other ticks."""
-    rule = _noin_rule()
-    low, high = rule["scales"]
-    found = {}
-    for key in sorted(_PART_SPLITS):
-        split = _table()[_map_of(key)][_PART_SPLITS[key][0]].split
-        ticks = None
-        for part in split.parts:
-            hedged = [r for r in part.regions if "noin" in r.words.lower()]
-            if not hedged:
-                continue
-            if rule["place"] in part.source:
-                assert not rule["extent"].search(part.source), part.callout
-                assert not rule["corner"].search(part.source), part.callout
-                found[(_map_of(key), part.callout)] = "place"
-                continue
-            if ticks is None:
-                ticks = _on_floor(_live_ticks(require_parsed(), _map_of(key)), split)
-                ticks = ticks.with_row_index("tick")
-            edge = rule["edge"].search(part.source)
-            counts = {}
-            for factor in (low, 1.0, high):
-                held = set()
-                for region in hedged:
-                    scaled = (
-                        region if factor == 1.0
-                        else _scaled(region, factor, edge[1] if edge else None)
-                    )
-                    inside = _in_rects(ticks, split, [split._region_rect(part, scaled)])
-                    if region.z is not None:
-                        lo, hi = region.z
-                        inside = inside.filter((pl.col("z") >= lo) & (pl.col("z") < hi))
-                    held |= set(inside["tick"])
-                counts[factor] = len(held)
-            corners = all({r.x, r.y} <= {(0.0, 0.5), (0.5, 1.0)} for r in hedged)
-            stated = rule["corner" if corners else "extent"].search(part.source)
-            assert stated, (part.callout, counts)
-            assert (counts[high], counts[low], counts[1.0]) == tuple(
-                int(n) for n in stated.groups()
-            ), (part.callout, counts)
-            moves = counts[low] != counts[1.0] or counts[high] != counts[1.0]
-            assert (part.confidence == rule["moved"]) == moves, part.callout
-            found[(_map_of(key), part.callout)] = part.confidence
-    # The stated case; and the parts whose "noin" only locates a place, a
-    # closed set, so the exemption cannot spread unseen.
-    assert found[("de_inferno", "default laatikko")] == "stated"
-    assert {k for k, v in found.items() if v == "place"} == {
-        ("de_dust2", "window"), ("de_dust2", "hiekkasäkit")
-    }
+    hedges = re.findall(r"'([^']+)'", clause[1])
+    found = set()
+    for map_name, table in _table().items():
+        for entry in table.values():
+            for part in entry.split.parts if entry.split else []:
+                if any(
+                    re.search(rf"\b{hedge}\b", region.words.lower())
+                    for region in part.regions
+                    for hedge in hedges
+                ):
+                    found.add((map_name, part.callout))
+                    if part.confidence == clause[2]:
+                        assert (map_name, part.callout) in _INFERRED_BESIDE_A_HEDGE
+    assert _INFERRED_BESIDE_A_HEDGE <= found
+    assert {("de_anubis", "koroke"), ("de_nuke", "b rafters")} <= found
 
 
 def _risteys_words() -> dict[str, str]:

@@ -2313,6 +2313,11 @@ def test_every_shipped_confidence_matches_its_sources_hedging() -> None:
     """Where the source hedges, the entry says so, and an entry that claims
     less than certainty has a hedge to show for it -- the review's finding
     was 28 hedged mappings printing like his words."""
+    from test_cell_split import _areas_his_words_give, _his_cells_clause
+
+    word, _ = _his_cells_clause()
+    table = load_callouts(load_settings(REAL_SETTINGS, env_files=()).league.map_pool)
+    his = {(m, a) for m, areas in table.items() for a in _areas_his_words_give(areas)}
     for map_name, area, entry in _shipped_entries():
         source = entry.source.lower()
         guessed = any(word in source for word in _GUESS_WORDS)
@@ -2322,6 +2327,12 @@ def test_every_shipped_confidence_matches_its_sources_hedging() -> None:
             # quotes; which entries are measured is held to the claims in
             # tests/data/guide_fit.json, not to their wording
             # (test_the_measured_entries_are_exactly_the_confirmed_claims).
+            continue
+        if (map_name, area) in his and entry.confidence == word:
+            # Story 4.31: his cells settle it the same way, before a hedge
+            # the source records from an earlier reading (the header's AN
+            # AREA WHOSE CELLS HIS WORDS GIVE), held to his cells by
+            # test_cell_split.py and not to the wording.
             continue
         if guessed:
             assert entry.confidence == "guess", (map_name, area)

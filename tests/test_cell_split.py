@@ -2078,9 +2078,16 @@ def test_one_place_on_one_floor_is_one_region() -> None:
 def _areas_his_words_give(table: dict) -> set[str]:
     """AN AREA WHOSE CELLS HIS WORDS GIVE (the header, Story 4.31): the
     areas of one map whose half-cells his words give -- a quote of his in
-    the area's own source that writes a half-cell, or a part named like the
-    area on any split of the map, which is that place (Story 4.18)."""
-    parts = {p.callout for e in table.values() if e.split for p in e.split.parts}
+    the area's own source that writes a half-cell, or a stated part named
+    like the area on any split of the map, which is that place (Story
+    4.18)."""
+    parts = {
+        p.callout
+        for e in table.values()
+        if e.split
+        for p in e.split.parts
+        if p.confidence == "stated"
+    }
     return {
         area
         for area, entry in table.items()
@@ -2094,9 +2101,10 @@ def _his_cells_clause() -> tuple[str, str]:
     it is written: the confidence it gives, and the words its source says."""
     clause = re.search(
         r"AN AREA WHOSE CELLS HIS WORDS GIVE \(Story 4\.31[^)]*\) -- in its own "
-        r"source, or through a part named like it on a split of the map -- is "
-        r"(\w+) on every map, before guide and measured, and its source names his "
-        r"words \('([^']*)'\)",
+        r"source, or through a stated part named like it on a split of the map -- "
+        r"is (\w+) on every map, before guide and measured, and before a hedge its "
+        r"source records from an earlier reading; an area it moves from guide or "
+        r"measured says so \('([^']*)'\)",
         _header_text(),
     )
     assert clause, "the header does not state an area whose cells his words give"
@@ -2111,18 +2119,16 @@ def test_an_area_whose_cells_his_words_give_is_stated_on_every_map() -> None:
     tests/test_settings.py's (the measured entries are the confirmed claims
     but these)."""
     word, says = _his_cells_clause()
-    found, saying = set(), set()
+    saying = set()
     for map_name, table in load_callouts(_POOL).items():
         his = _areas_his_words_give(table)
         for area, entry in table.items():
             if area in his:
                 assert entry.confidence == word, (map_name, area)
-                found.add((map_name, area))
             if says in entry.source:
                 assert area in his, (map_name, area)
                 saying.add((map_name, area))
     assert ("de_anubis", "Heaven") in saying and ("de_anubis", "BackofB") in saying
-    assert saying <= found
 
 
 def test_every_fraction_word_decides_a_region() -> None:
@@ -2498,15 +2504,12 @@ def test_boosti_is_his_high_level_only() -> None:
     and of D6b above the measured edge, and since Story 4.29 D6c whole above
     the same edge, the asked cell of his answer 5 of 2026-10-05 (players
     "samalla korkeudella boostin kanssa ovat he boostissa"); the lower level
-    beneath it, and the rest of D6a and D6b, keep a site. Inferred since
-    Story 4.31: his "noin kolmannes" makes the thirds' extent ours, and a
-    third scaled by 0.8 takes other ticks (the header's NOIN, re-derived in
-    test_finer_than_a_half_cell.py)."""
+    beneath it, and the rest of D6a and D6b, keep a site."""
     split = _ancient()["BombsiteA"].split
     boosti = next(p for p in split.parts if p.callout == "boosti")
     (edge,) = {r.z[0] for r in boosti.regions}
     assert {r.z[1] for r in boosti.regions} == {float("inf")}
-    assert boosti.confidence == "inferred"
+    assert boosti.confidence == "stated"
     d6c = next(r for r in boosti.regions if r.cell == "D6c")
     assert (d6c.x, d6c.y) == (_WHOLE, _WHOLE)
     for cell, fx, fy in (
@@ -2574,17 +2577,15 @@ def test_ramp_is_his_cells_and_the_b_long_corners_take_one_junction() -> None:
 _ANCIENT_CONFIDENCE = {
     # kynttilä: 'aivan' read as the size rule's corner is ours (the lead's
     # decision #3), and it moves 6 positions his brokyssä words give the
-    # ground (Winston's review of Story 4.27). boosti: his "noin kolmannes"
-    # makes the thirds' extent ours, and a third of 0.8 times his moves
-    # positions (the header's AN EXTENT HE HEDGES WITH 'NOIN', Story 4.31).
-    "inferred": {"kynttilä", "boosti"},
+    # ground (Winston's review of Story 4.27).
+    "inferred": {"kynttilä"},
     "stated": {
         # Story 4.18.
         "a main", "hall", "hallleft", "t-kuutio", "t-elbow", "outside main",
         "ruins", "vent", "dig",
         # Story 4.27.
         "ct:n kulma", "ct", "alttari", "big box", "brokyssä",
-        "siten takana", "site boksit", "site pillar", "default plant",
+        "boosti", "siten takana", "site boksit", "site pillar", "default plant",
         "long/ramp plant", "long eka kulma", "ramp", "cubby", "ct laatikko",
         "long toka kulma", "short nurkka",
     },
@@ -2601,44 +2602,39 @@ _INFERNO_CONFIDENCE = {
     # "iujea" read as "oikea" is the lead's typo reading, and it moves 2
     # positions. Short boost's frames and puhujakoroke's side, the lead's
     # defaults in Story 4.28, are his answers 3 and 2 of 2026-10-05.
-    # balcony, short boost and longbox: his "noin" makes an extent ours --
-    # balcony's half and quarter, short boost's box, longbox's box -- and an
-    # extent of 0.8 or 1.2 times his moves positions (the header's AN EXTENT
-    # HE HEDGES WITH 'NOIN', Story 4.31).
-    "inferred": {
-        "minipit", "close/brackets", "takanurkka", "balcony", "short boost", "longbox"
-    },
+    "inferred": {"minipit", "close/brackets", "takanurkka"},
     "stated": {
         # Story 4.20.
         "grill/pool", "ct boost", "ct", "cross", "tree", "auto", "puolimuuri",
         "sandbags", "yläbanaani", "logit", "broom", "alabanaani", "t ramp",
         "alamidi", "banaani", "boiler", "partsikäytävä", "apartments-kulma",
-        "apartments", "window", "dark stairs", "t apartments",
+        "apartments", "window", "balcony", "dark stairs", "t apartments",
         "t-aps ovi", "back alley", "bridge", "underpass", "kitchen", "t balcony",
         "secondin kulma", "second mid", "cubby", "long", "porch",
         # Story 4.28.
         "ykkönen", "kakkonen", "fountain", "coffin", "uudet", "dark", "ruins",
-        "truck", "ykkös boksi", "headshot boksi", "coldzera boksi",
+        "truck", "ykkös boksi", "headshot boksi", "longbox", "coldzera boksi",
         "default laatikko", "moto", "pit",
         # Story 4.29.
-        "puhujakoroke",
+        "short boost", "puhujakoroke",
     },
 }
 
 
 #: Every Anubis part's confidence (Story 4.30, anubis-taulukot-2026-10-06.md
 #: and the lead's decisions on it). mid doors window: the name is the
-#: lead's (Story 4.20). newbox and koroke: his "noin" makes the corner's
-#: extent ours, and a corner of 0.6 or 0.4 moves positions against the size
-#: rule's 0.5 (the header's AN EXTENT HE HEDGES WITH 'NOIN').
+#: lead's (Story 4.20). newbox and koroke: stated since Story 4.31, his
+#: "noin" read as given (the header's A SIZE HE HEDGES).
 _ANUBIS_CONFIDENCE = {
-    "inferred": {"mid doors window", "newbox", "koroke"},
+    "inferred": {"mid doors window"},
     "stated": {
         # Story 4.20.
         "bridge", "veneen kulma", "boat", "stairs", "connector", "canal",
         # Story 4.30.
         "pizza", "ct", "backsite", "siten takana", "dark tolppa", "dark",
         "pyrstö", "lähivasen", "lähikulma", "kamera", "headshot",
+        # Story 4.31.
+        "koroke", "newbox",
     },
 }
 
@@ -2732,14 +2728,13 @@ def test_ykkonen_and_kakkonen_are_their_box_tops_and_the_ground_stays_b_site() -
 
 def test_the_window_frames_and_truck_share_j12a_by_height() -> None:
     """Short boost carries his window frames, J12a's top edge above its own
-    band (his answer 3 of 2026-10-05: "voit kutsua niitä samana", so his;
-    the part is inferred since Story 4.31 by his "noin" on the box's size,
-    the header's NOIN); truck holds the J12a corner below it and J12b's top edge ahead
+    band (his answer 3 of 2026-10-05: "voit kutsua niitä samana", so
+    stated); truck holds the J12a corner below it and J12b's top edge ahead
     of partsikaytava and balcony; porch keeps the rest of J12a's top third."""
     split = _inferno()["BombsiteA"].split
     parts = {p.callout: p for p in split.parts}
     frames = next(r for r in parts["short boost"].regions if r.cell == "J12a")
-    assert frames.y == (0.0, EDGE) and parts["short boost"].confidence == "inferred"
+    assert frames.y == (0.0, EDGE) and parts["short boost"].confidence == "stated"
     assert parts["short boost"].junction
     edge = frames.z[0]
     assert _named_at(split, "J12a", 0.75, 0.1, edge) == "short boost"
