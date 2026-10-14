@@ -168,6 +168,7 @@ from pappascout.domain.schemas import (
     Schema,
     validate,
 )
+from pappascout.domain.short_report import with_short_rounds
 from pappascout.errors import PappascoutError
 from pappascout.stages import StageResult
 from pappascout.stages.discover import read_matches_index
@@ -869,7 +870,8 @@ def _aggregate(
         roster=roster_entries(sources.roster, identity.names),
         roster_source="lineups",
     )
-    return build_report(
+    callouts = load_callouts(league.map_pool) if callouts is None else callouts
+    report = build_report(
         classified=pl.concat(classified_frames),
         ticks=ticks,
         events=events,
@@ -885,11 +887,19 @@ def _aggregate(
         match_order=index.order,
         match_facts=index.facts,
         generated_at=datetime.now(UTC),
-        callouts=(
-            load_callouts(league.map_pool) if callouts is None else callouts
-        ),
+        callouts=callouts,
         tool_versions={"pappascout": __version__},
         missing_demos=sources.missing,
+    )
+    # The short report (Story 5.1) reads both teams' rows -- the picture
+    # draws both -- so it is given the frames from before the lineup filter.
+    return with_short_rounds(
+        report,
+        classified=pl.concat(classified_frames).to_dicts(),
+        ticks=pl.concat(tick_frames).to_dicts(),
+        events=pl.concat(event_frames).to_dicts(),
+        deaths=pl.concat(death_frames).to_dicts(),
+        callouts=callouts,
     )
 
 

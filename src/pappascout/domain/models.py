@@ -1869,6 +1869,10 @@ class GuideFit(_Section):
     bx: float
     by: float
 
+    def pixel(self, x: float, y: float) -> tuple[float, float]:
+        """A game position projected onto the guide image."""
+        return (self.sx * x + self.bx, -self.sy * y + self.by)
+
 
 #: A half-cell of a guide grid as he names it: the column's letter, the
 #: row's number, and the quarter -- a top-left, b top-right, c bottom-left,
@@ -2344,11 +2348,10 @@ class CellSplit(_Section):
         )
 
     def pixel(self, x: float, y: float) -> tuple[float, float]:
-        """A game position projected onto the guide image (:attr:`fit`)."""
-        return (
-            self.fit.sx * x + self.fit.bx,
-            -self.fit.sy * y + self.fit.by,
-        )
+        """A game position projected onto the guide image (:attr:`fit`).
+        The one projection: the short report's picture draws with it too
+        (Story 5.1)."""
+        return self.fit.pixel(x, y)
 
     def _part_of(self, index: tuple[int, int]) -> CellPart:
         """The half-cell's part: named, or the nearest named one's.

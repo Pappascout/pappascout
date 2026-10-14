@@ -63,6 +63,7 @@ fixed in the same story that added the settings.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import time
@@ -83,9 +84,11 @@ from pappascout.archive.paths import (
     REPORT_TIMESTAMP_FORMAT,
     ArchivePaths,
     classified_round_list,
+    guide_image,
     render_manifest,
     report_json,
     report_manifest,
+    report_html,
     report_markdown,
     report_name,
     safe_component,
@@ -99,6 +102,7 @@ from pappascout.domain.report import (
 )
 from pappascout.errors import PappascoutError
 from pappascout.render import render_report, round_list_demo_ids, template_digest
+from pappascout.render.short import render_short_report
 from pappascout.stages import StageResult
 
 __all__ = [
@@ -118,7 +122,9 @@ STAGE = "render"
 #: Jinja2 changes the report's shape between versions (the empty-state rules,
 #: for instance), so its version belongs in the manifest -- unlike in
 #: ``aggregate``, where no library affects the result.
-TOOLS: tuple[str, ...] = ("jinja2",)
+#: Pillow draws and encodes the short report's pictures (Story 5.1), so its
+#: version changes that file the way Jinja2's changes the Markdown.
+TOOLS: tuple[str, ...] = ("jinja2", "pillow")
 
 
 def _tools() -> dict[str, str]:
@@ -188,15 +194,43 @@ def run(
             "holding the file open, then run the command again."
         ) from exc
 
+    # The short report (Story 5.1), beside the Markdown and under its name.
+    # Written only when the report carries short rounds: a report built
+    # without them has no short report to give, and an empty one would read
+    # as a team that played no rounds.
+    images = read_guide_images(archive, report)
+    short = render_short_report(report, images)
+    outputs = [markdown_rel]
+    if short is not None:
+        html_rel = report_html(team_key, name)
+        try:
+            atomic_write_text(archive.resolve(html_rel), short)
+        except OSError as exc:
+            raise PappascoutError(
+                f"The short report could not be written to "
+                f"{archive.resolve(html_rel)}: {exc}\n"
+                f"The Markdown report was written to {path}. Check the disk "
+                "space and that no sync client is holding the file open, then "
+                "run the command again."
+            ) from exc
+        outputs.append(html_rel)
+
     manifest_rel = render_manifest(team_key, name)
     Manifest.new(
         result_id=str(markdown_rel),
         stage=STAGE,
         params_hash=_params_hash(settings),
-        inputs=_inputs(archive, team_key),
+        inputs=[
+            *_inputs(archive, team_key),
+            *(
+                _image_input(image, data)
+                for image, data in sorted(images.items())
+                if short is not None
+            ),
+        ],
         tool_versions=_tools(),
         status="ok",
-        outputs=(str(markdown_rel),),
+        outputs=tuple(str(o) for o in outputs),
     ).write(archive.resolve(manifest_rel))
 
     return StageResult(
@@ -204,7 +238,7 @@ def run(
         unit=team_key,
         status="ok",
         skipped=False,
-        outputs=(markdown_rel,),
+        outputs=tuple(outputs),
         manifest_path=manifest_rel,
         duration_s=time.perf_counter() - started,
         stats=_stats(report, markdown),
@@ -551,6 +585,31 @@ def _params_hash(settings: ReportSettings) -> str:
             "render": {"template_sha256": template_digest()},
             "report": settings.model_dump(mode="json"),
         }
+    )
+
+
+def read_guide_images(archive: ArchivePaths, report: Report) -> dict[str, bytes]:
+    """The guide images the report's maps are drawn on, by name (Story 5.1).
+
+    Read here so that ``render`` opens no file. An image the archive does not
+    hold is left out, and the short report says so under each of that map's
+    rounds rather than the run failing -- the Markdown report needs none.
+    """
+    images: dict[str, bytes] = {}
+    for map_report in report.maps:
+        if map_report.picture is None or not map_report.short_rounds:
+            continue
+        path = archive.resolve(guide_image(map_report.picture.image))
+        if path.is_file():
+            images[map_report.picture.image] = path.read_bytes()
+    return images
+
+
+def _image_input(image: str, data: bytes) -> ManifestInput:
+    """A guide image as an input: its bytes' digest is its identity, because
+    the picture is drawn from exactly those bytes."""
+    return ManifestInput(
+        result_id=str(guide_image(image)), sha256=hashlib.sha256(data).hexdigest()
     )
 
 

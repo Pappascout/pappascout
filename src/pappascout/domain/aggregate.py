@@ -2890,11 +2890,20 @@ def _grenades(
                 "throw_area": row["area"],
                 "t_s": None if row["t_s"] is None else float(row["t_s"]),
                 "detonate_area": None if blast is None else blast["area"],
-                # Where it burst, which a split area is divided by (Story
-                # 4.17); the short report names the place with it (Story 5.1).
+                # Where and when it burst, and whose it was: the short
+                # report names the place by the position, as a split area is
+                # divided (Story 4.17), and draws a burning grenade of either
+                # team (Story 5.1). Read by nothing else.
                 "detonate_position": (
                     None if blast is None else _position(blast, "area")
                 ),
+                "detonate_t_s": (
+                    None
+                    if blast is None or blast["t_s"] is None
+                    else float(blast["t_s"])
+                ),
+                "side": row.get("side"),
+                "lineup_key": row.get("lineup_key"),
                 # The source is read as it stands and not derived from the
                 # area: if the table holds an area without a source, the
                 # report model fails on it loudly instead of letting an

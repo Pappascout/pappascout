@@ -174,6 +174,7 @@ from pappascout.constants import (
     Side,
     SiteGroup,
 )
+from pappascout.domain.models import GuideFit
 from pappascout.domain.selection import match_of
 from pappascout.errors import AggregateError
 
@@ -215,6 +216,16 @@ __all__ = [
     "PlayedMap",
     "PlaceName",
     "PlacePart",
+    "ShortPosition",
+    "ShortDeath",
+    "ShortGrenade",
+    "ShortWay",
+    "ShortSite",
+    "ShortGroup",
+    "ShortUtility",
+    "ShortRound",
+    "PictureFloor",
+    "MapPicture",
     "MapReport",
     "RosterEntry",
     "TeamReport",
@@ -520,7 +531,14 @@ __all__ = [
 #: the story, reaching a model from before it, is refused by that model's
 #: :meth:`PlaceName._check_the_parts` with its *"... flagged None and not
 #: coarse"* message -- loudly, and never misread.
-REPORT_SCHEMA_VERSION = "21.0.0"
+#: **22.0.0 (Story 5.1): every map carries the short report's rounds and
+#: picture** (:attr:`MapReport.short_rounds`, :attr:`MapReport.picture`).
+#: Meaning-only, and it has to be raised all the same: the two fields take
+#: a default (``[]``, ``None``) so that a model built by hand without the
+#: short report still builds, and a 21.0.0 file would therefore validate and
+#: read as maps with no short rounds and no picture -- which ``render``
+#: would print as a short report with nothing in it. The gate refuses it.
+REPORT_SCHEMA_VERSION = "22.0.0"
 
 #: What the newest version changed, in one sentence, for the message a stage
 #: refuses an old ``report.json`` with.
@@ -547,10 +565,10 @@ REPORT_SCHEMA_VERSION = "21.0.0"
 #: English, like every other line the CLI prints (AD-11). It never reaches
 #: the report.
 REPORT_SCHEMA_CHANGE = (
-    "Version 21.0.0 lists the routes a default block repeats across its "
-    "rounds, as the pistol, eco, force and half-buy blocks already do; an "
-    "older report's default block holds none and would read as one whose "
-    "rounds shared no route, which this version refuses."
+    "Version 22.0.0 carries the short report: per map, side and buy type the "
+    "latest rounds with their line and their picture's positions; an older "
+    "report holds none and would read as a short report with no rounds, "
+    "which this version refuses."
 )
 
 
@@ -3029,6 +3047,157 @@ def _statistic_places(sides: Sequence["SideReport"]) -> set[str]:
     return {name for name in names if name is not None}
 
 
+# -- The short report (Story 5.1) ------------------------------------------------
+
+
+class ShortPosition(_Node):
+    """A position on the map: a player, a death or a grenade's burst, with
+    the side whose colour it is drawn in."""
+
+    side: Side
+    x: float
+    y: float
+    z: float
+
+    @field_validator("x", "y", "z")
+    @classmethod
+    def _check_finite(cls, value: float) -> float:
+        if not isfinite(value):
+            raise ValueError("a position is a finite number")
+        return value
+
+
+class ShortDeath(ShortPosition):
+    """A death at or before the picture's moment, **at the death event's own
+    position** -- the victim's, from the kill -- and never a sample point's:
+    a player can move for up to three seconds between two samples
+    (the product owner, 2026-10-14)."""
+
+    seconds: float = Field(ge=0)
+
+
+class ShortGrenade(ShortPosition):
+    """A smoke or a fire of either team at the picture's moment, at the
+    position its trajectory ended. ``seconds`` is the moment the mark rests
+    on: a smoke's **throw** and a fire's **landing** (the reason is in
+    :mod:`pappascout.domain.short_report`)."""
+
+    grenade_type: str
+    seconds: float = Field(ge=0)
+
+
+class ShortWay(_Node):
+    """Players who reached a site by one way in (Story 5.1, his decision 1):
+    the last junction they were seen at before the site, or ``None`` when
+    none was seen after their first junction (*suoraan*)."""
+
+    way_in: RoutePlace | None
+    players: int = Field(ge=1)
+
+
+class ShortSite(_Node):
+    """A bombsite the team's players stood on: when the first stood there,
+    and by which ways in."""
+
+    site: SiteGroup
+    seconds: float = Field(ge=0)
+    ways: list[ShortWay] = Field(min_length=1)
+
+
+class ShortGroup(_Node):
+    """Players who did not stand on a site: their first junction and the
+    last place they were seen alive, or where they died."""
+
+    players: int = Field(ge=1)
+    start: RoutePlace | None
+    end: RoutePlace | None
+    died: bool
+
+    @model_validator(mode="after")
+    def _check_a_group_says_something(self) -> ShortGroup:
+        if self.start is None and self.end is None:
+            raise ValueError("a group names at least one place")
+        return self
+
+
+class ShortUtility(_Node):
+    """The team's own grenades of one type landing at one place."""
+
+    grenade_type: str
+    place: RoutePlace
+    count: int = Field(ge=1)
+
+
+class ShortRound(_Node):
+    """One round of the short report: the line's parts and the picture.
+
+    **The moment's rule is checked here** (his decision 2): the picture is
+    at the latest sample point at or before the asked moment, and only when
+    none exists at the first one after it, which is then flagged; no death
+    and no grenade after the moment is drawn.
+    """
+
+    map_demo_id: str
+    round_no: int = Field(ge=1)
+    side: Side
+    round_type: RoundType
+    won: bool | None
+    sites: list[ShortSite]
+    groups: list[ShortGroup]
+    players_without_route: int = Field(ge=0)
+    last_sample_seconds: float | None
+    utility: list[ShortUtility]
+    first_death_seconds: float | None
+    asked_seconds: float
+    moment_seconds: float | None
+    moment_after_asked: bool
+    alive: list[ShortPosition]
+    deaths: list[ShortDeath]
+    grenades: list[ShortGrenade]
+
+    @model_validator(mode="after")
+    def _check_the_moment(self) -> ShortRound:
+        moment = self.moment_seconds
+        if moment is None:
+            if self.alive or self.deaths or self.grenades or self.moment_after_asked:
+                raise ValueError("a round with no moment has no picture")
+            return self
+        if self.moment_after_asked != (moment > self.asked_seconds):
+            raise ValueError(
+                f"the moment {moment} s is flagged after_asked="
+                f"{self.moment_after_asked} against the asked "
+                f"{self.asked_seconds} s"
+            )
+        late = [d.seconds for d in self.deaths if d.seconds > moment]
+        late += [g.seconds for g in self.grenades if g.seconds > moment]
+        if late:
+            raise ValueError(
+                f"the picture at {moment} s draws an event at {max(late)} s"
+            )
+        return self
+
+
+class PictureFloor(_Node):
+    """One floor of a map's guide image: its fit and its height range
+    ``[zmin, zmax)`` (``callouts.toml``'s splits, Story 4.24)."""
+
+    fit: GuideFit
+    zmin: float | None
+    zmax: float | None
+
+    def holds(self, z: float) -> bool:
+        return (self.zmin is None or self.zmin <= z) and (
+            self.zmax is None or z < self.zmax
+        )
+
+
+class MapPicture(_Node):
+    """The guide image the short report draws a map's rounds on."""
+
+    image: str = Field(min_length=1)
+    floors: list[PictureFloor] = Field(min_length=1)
+
+
 class MapReport(_Node):
     """Both sides of one map.
 
@@ -3070,6 +3239,17 @@ class MapReport(_Node):
     #: :attr:`PlaceName.parts` are places too: a statistic may name a part,
     #: and a part shares one flag with any area of its name.
     places: list[PlaceName]
+    #: The short report's rounds (Story 5.1, schema 22.0.0): per side and
+    #: per short-report buy type, the latest rounds, newest first. **A
+    #: default of ``[]`` and not a required field**: a model built without
+    #: them is a model that does not carry the short report, and ``render``
+    #: then writes none (it does not write one saying the map had no
+    #: rounds). A 21.0.0 file is refused by the version gate, so an old
+    #: file's absence is never read as this.
+    short_rounds: list[ShortRound] = Field(default_factory=list)
+    #: The guide image the short rounds are drawn on, or ``None`` for a map
+    #: ``callouts.toml`` draws on no image (``de_mirage``, ``de_cache``).
+    picture: MapPicture | None = None
 
     @property
     def merged_callouts(self) -> frozenset[str]:

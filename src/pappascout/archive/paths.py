@@ -69,6 +69,9 @@ __all__ = [
     "MAX_REPORTS_PER_MINUTE",
     "report_name",
     "report_markdown",
+    "report_html",
+    "GUIDE_IMAGES_DIR",
+    "guide_image",
     "render_manifest",
     "import_dir",
     "logs_dir",
@@ -387,6 +390,25 @@ def report_name(timestamp: str, team_slug: str, ordinal: int = 1) -> str:
 def report_markdown(team_key: str, filename: str) -> PurePosixPath:
     """One Markdown report. The ``render`` stage's result."""
     return reports_dir(team_key) / safe_component(filename, "report_filename")
+
+
+def report_html(team_key: str, report_filename: str) -> PurePosixPath:
+    """The short report (Story 5.1) beside its Markdown report:
+    ``<report name without .md>.html``. Its name is derived from the
+    Markdown report's, which is reserved atomically, so it is unique too."""
+    stem = report_filename.removesuffix(".md")
+    return reports_dir(team_key) / safe_component(f"{stem}.html", "report_filename")
+
+
+#: The folder of the guide images ``callouts.toml``'s splits are drawn on.
+#: **The human's folder and not a result area** (:data:`RESULT_AREAS`): the
+#: images are his material, and they stay out of the repository.
+GUIDE_IMAGES_DIR = PurePosixPath("callouts")
+
+
+def guide_image(image: str) -> PurePosixPath:
+    """One guide image, by the name ``callouts.toml`` gives it."""
+    return GUIDE_IMAGES_DIR / safe_component(image, "guide_image")
 
 
 def render_manifest(team_key: str, report_filename: str) -> PurePosixPath:

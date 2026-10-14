@@ -208,12 +208,39 @@ def test_domain_does_no_file_io_except_settings_loading() -> None:
 #:     order is the map's demo order, decided in ``routes_for``, which never
 #:     sees an opponent at all.
 #:
+#: ``_round_meta`` (``render/short.py``, Story 5.1)
+#:     prints the name on a short-report round's own header line, looked up
+#:     on the map's demo list by the round's ``map_demo_id`` -- what
+#:     ``_route_heading`` does for a pistol round. The rounds are chosen and
+#:     ordered in ``domain/short_report.py``, which never sees an opponent.
+#:
+#: Two readers the guard found when it was widened to every module (Story
+#: 5.1); both were there before it and neither groups:
+#:
+#: ``_check_the_index_is_the_source`` (``domain/report.py``)
+#:     refuses a demo outside the match index that carries an opponent. It
+#:     reads the presence and never the value, as ``build_view`` does.
+#: ``match_index_input`` (``stages/aggregate.py``)
+#:     copies it into the manifest's digest of the match index, so a renamed
+#:     opponent re-runs the aggregate. A move into an identity, not a
+#:     decision.
+#:
 #: A further reader is not forbidden on principle -- it is forbidden until
-#: somebody names it here and says which of the two things it does.
+#: somebody names it here and says which of the two things it does. **Every
+#: module under ``src/`` is checked** (Story 5.1): until then only the modules
+#: listed here were, so a new module reading the opponent passed unseen.
 OPPONENT_READERS: dict[str, set[str]] = {
     "render/view.py": {"_played_map_line", "build_view", "_route_heading"},
+    "render/short.py": {"_round_meta"},
     "domain/aggregate.py": {"played_maps_for"},
+    "domain/report.py": {"_check_the_index_is_the_source"},
+    "stages/aggregate.py": {"match_index_input"},
 }
+
+#: Every module of the package, as a path relative to :data:`SRC`.
+ALL_MODULES = sorted(
+    path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py")
+)
 
 
 def _functions_reading(tree: ast.AST, attribute: str) -> set[str]:
@@ -228,7 +255,7 @@ def _functions_reading(tree: ast.AST, attribute: str) -> set[str]:
     return found
 
 
-@pytest.mark.parametrize("module", sorted(OPPONENT_READERS))
+@pytest.mark.parametrize("module", ALL_MODULES)
 def test_the_opponent_is_only_read_where_it_is_stated(module: str) -> None:
     """Nothing in the tree groups, filters or sorts by the opponent.
 
@@ -243,9 +270,10 @@ def test_the_opponent_is_only_read_where_it_is_stated(module: str) -> None:
     path = SRC / module
     tree = ast.parse(path.read_text(encoding="utf-8"))
     readers = _functions_reading(tree, "opponent")
-    assert readers == OPPONENT_READERS[module], (
+    allowed = OPPONENT_READERS.get(module, set())
+    assert readers == allowed, (
         f"{module} reads .opponent in {sorted(readers)}, but this rule allows "
-        f"{sorted(OPPONENT_READERS[module])}. The opponent is stated and "
+        f"{sorted(allowed)}. The opponent is stated and "
         "never grouped or filtered by (Story 4.10); a new reader belongs in "
         "OPPONENT_READERS with a sentence saying which of the two it does."
     )

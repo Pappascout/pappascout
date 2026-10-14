@@ -49,7 +49,6 @@ import sys
 import textwrap
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import typer
 
@@ -3109,6 +3108,9 @@ def _render_report(result: StageResult) -> str:
     # the user just typed on the command line themselves.
     written = str(result.outputs[0]) if result.outputs else "(no file)"
     lines = [f"Report written: {written}"]
+    # The short report (Story 5.1) is the second output when there is one.
+    if len(result.outputs) > 1:
+        lines.append(f"Short report written: {result.outputs[1]}")
 
     team = str(stats.get("team_key", result.unit))
     if not stats.get("team_name_known", False):
@@ -3542,22 +3544,3 @@ def main() -> None:
 
 if __name__ == "__main__":  # pragma: no cover
     main()
-
-
-@app.command("short-report")
-def short_report(
-    team: str | None = typer.Option(
-        None, "--team", help="The team's id or an unambiguous beginning of it."
-    ),
-    out: Path = typer.Option(..., "--out", help="Where to write the HTML file."),
-) -> None:
-    """Write the short report for people as one HTML file (Story 5.1, phase 1).
-
-    Reads the team's report.json and the parsed tables; run aggregate first.
-    """
-    from pappascout.stages import short_report as short_stage
-
-    settings = load_settings()
-    archive = archive_paths(settings.project)
-    written = short_stage.run(settings, archive, team, out)
-    typer.echo(f"Short report written: {written}")
