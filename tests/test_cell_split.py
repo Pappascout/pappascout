@@ -2119,12 +2119,20 @@ def test_an_area_whose_cells_his_words_give_is_stated_on_every_map() -> None:
     tests/test_settings.py's (the measured entries are the confirmed claims
     but these)."""
     word, says = _his_cells_clause()
+    kept = re.search(
+        r"An area whose cells his words do not give keeps (\w+) or (\w+)\.",
+        _header_text(),
+    )
+    assert kept, "the header does not say what an area his words do not give keeps"
     saying = set()
     for map_name, table in load_callouts(_POOL).items():
         his = _areas_his_words_give(table)
         for area, entry in table.items():
             if area in his:
                 assert entry.confidence == word, (map_name, area)
+            if entry.confidence in kept.groups():
+                # What the rule leaves keeps its grade: no area it gives.
+                assert area not in his, (map_name, area)
             if says in entry.source:
                 assert area in his, (map_name, area)
                 saying.add((map_name, area))

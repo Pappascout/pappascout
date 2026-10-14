@@ -1762,6 +1762,14 @@ def test_every_stated_junction_basis_is_what_the_archive_shows(key: str) -> None
             else:
                 assert holding, (part.callout, decided)
             stating.add(part.callout)
+        # Story 4.31 (the verification review): a no-split or tie sentence
+        # is refused where it is false.
+        alone, tie = _no_split_and_tie()
+        for area in re.findall(r"(\w+)" + re.escape(alone), part.source):
+            assert table[area].split is None, (part.callout, area)
+        if tie in part.source:
+            counts = sorted(lies.get(part.callout, {}).values(), reverse=True)
+            assert len(counts) > 1 and counts[0] == counts[1], (part.callout, counts)
         if basis.startswith("holds positions of "):
             areas = set(re.match(r"holds positions of ([A-Za-z, ]+)", basis)[1].split(", "))
             assert held == areas, (part.callout, held)
@@ -1783,6 +1791,27 @@ def test_every_stated_junction_basis_is_what_the_archive_shows(key: str) -> None
     named = {e.callout for e in table.values() if e.callout}
     several = {c for c, by_area in lies.items() if len(by_area) > 1 and c not in named}
     assert several <= stating, several - stating
+
+
+def test_the_splits_without_counts_are_the_ones_the_header_names() -> None:
+    """The header's KNOWN LIMIT (the splits not registered), Story 4.31: the
+    splits it names are exactly the splits of the table that no key of
+    :data:`_PART_SPLITS` reads, so a split added or registered moves it."""
+    clause = _header_clause(
+        r"KNOWN LIMIT \(the splits not registered\): Nuke's (\w+) split \(the "
+        r"yard, Story 4\.17\) and Ancient's (\w+) and (\w+) splits"
+    )
+    named = {
+        ("de_nuke", clause[1]), ("de_ancient", clause[2]), ("de_ancient", clause[3])
+    }
+    registered = {(_map_of(k), a) for k, areas in _PART_SPLITS.items() for a in areas}
+    missing = {
+        (map_name, area)
+        for map_name, table in _table().items()
+        for area, entry in table.items()
+        if entry.split is not None and (map_name, area) not in registered
+    }
+    assert missing == named, missing ^ named
 
 
 def _no_band_by_decision(map_name: str, area: str, callout: str):

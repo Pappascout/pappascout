@@ -40,6 +40,10 @@
 # Ancient, Anubis, 2026-09-02 to 09-12) is named after him, and the public
 # repository names no person, so it appears as "the first route model
 # (reittimalli-<owner>.md)" -- a placeholder that matches no other file.
+# The example names and counts this header gives in prose (the parts a
+# clause bites on, the shares of a known limit) and the quotations of his
+# words in an area's source are a second copy no test re-reads: the
+# two-copies limit accepted in tests/test_cell_split.py (_check_his_words).
 #
 # CONFIDENCE, and what the report prints for it:
 #   stated   -- his words, or a callout he confirmed for the place.
@@ -452,8 +456,9 @@
 #                      like an area of the map, whichever clause fixes its
 #                      junction, on the splits registered for the tests of
 #                      junction bases. KNOWN LIMIT (the splits not registered):
-#                      Nuke's yard split (Story 4.17) and Ancient's MainHall and
-#                      Outside splits (Story 4.18) carry no counts, and 14 of
+#                      Nuke's Outside split (the yard, Story 4.17) and Ancient's
+#                      MainHall and Outside splits (Story 4.18) carry no
+#                      counts, and 14 of
 #                      their parts hold live ticks of several areas:
 #                      outsidelobby, tladder, toutside, kontakti, mainin takana,
 #                      secret top,
