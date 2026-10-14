@@ -2438,7 +2438,22 @@ def test_the_measured_entries_are_exactly_the_confirmed_claims() -> None:
         for claim in fit["claims"]
         if claim["proposed_by"] != "coordinates"
     }
-    assert measured == confirmed
+    # Story 4.31: an area whose cells his words give is stated before
+    # measured (the header's AN AREA WHOSE CELLS HIS WORDS GIVE); the
+    # coordinates still confirm it, and its source says which words.
+    from test_cell_split import _areas_his_words_give, _his_cells_clause
+
+    word, says = _his_cells_clause()
+    his = {
+        (map_name, area)
+        for map_name, areas in table.items()
+        for area in _areas_his_words_give(areas)
+    }
+    assert measured == confirmed - his
+    for map_name, area in confirmed & his:
+        entry = table[map_name][area]
+        assert entry.confidence == word, area
+        assert says in entry.source, area
     for claim in fit["claims"]:
         entry = table[claim["map"]][claim["area"]]
         assert entry.callout == "/".join(claim["meets"]).lower(), claim["area"]
