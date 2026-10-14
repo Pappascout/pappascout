@@ -73,6 +73,7 @@ __all__ = [
     "template_path",
     "template_text",
     "template_digest",
+    "short_format_digest",
     "render_report",
     "build_view",
     "round_list_demo_ids",
@@ -116,6 +117,16 @@ def template_digest() -> str:
         :func:`render_report` sets.
     """
     return hashlib.sha256(template_text().encode("utf-8")).hexdigest()
+
+
+def short_format_digest() -> str:
+    """The sha256 of the short report's format (Story 5.1): the source of
+    ``render/short.py``, line endings normalised as :func:`template_text`
+    normalises the template's. The short report has no template, so its
+    code is its format, and the ``render`` stage's parameter hash covers it.
+    """
+    source = (Path(__file__).parent / "short.py").read_text(encoding="utf-8")
+    return hashlib.sha256(source.replace("\r\n", "\n").encode("utf-8")).hexdigest()
 
 
 @lru_cache(maxsize=1)

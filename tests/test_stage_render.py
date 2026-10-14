@@ -706,7 +706,8 @@ def test_a_pruning_setting_is_part_of_the_parameter_hash(tmp_path: Path) -> None
 def test_the_hash_covers_the_template_and_the_whole_section(
     tmp_path: Path,
 ) -> None:
-    """The hash's input is locked: the template and ``[report]`` **whole**.
+    """The hash's input is locked: the template, the short report's format
+    (the source of ``render/short.py``, Story 5.1) and ``[report]`` **whole**.
 
     The section goes into the hash as a ``model_dump`` and not as named
     fields, so a sixth pruning rule is in there the moment it is in the
@@ -718,7 +719,10 @@ def test_the_hash_covers_the_template_and_the_whole_section(
     manifest = manifest_of(archive, run(archive, settings=settings))
     assert manifest.params_hash == compute_params_hash(
         {
-            "render": {"template_sha256": render_stage.template_digest()},
+            "render": {
+                "template_sha256": render_stage.template_digest(),
+                "short_sha256": render_stage.short_format_digest(),
+            },
             "report": settings.model_dump(mode="json"),
         }
     )

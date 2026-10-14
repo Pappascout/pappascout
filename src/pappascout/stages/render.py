@@ -112,7 +112,12 @@ from pappascout.domain.report import (
     Report,
 )
 from pappascout.errors import PappascoutError
-from pappascout.render import render_report, round_list_demo_ids, template_digest
+from pappascout.render import (
+    render_report,
+    round_list_demo_ids,
+    short_format_digest,
+    template_digest,
+)
 from pappascout.render.short import image_problem, render_short_report
 from pappascout.stages import StageResult
 
@@ -212,6 +217,7 @@ def run(
     images, image_inputs, problems = read_guide_images(archive, report)
     short = render_short_report(report, images)
     outputs = [markdown_rel]
+    failure: PappascoutError | None = None
     if short is not None:
         html_rel = report_html(team_key, name)
         html_path = archive.resolve(html_rel)
@@ -220,25 +226,33 @@ def run(
         # a file landing between the two would meet this.
         try:
             os.close(os.open(html_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-            atomic_write_text(html_path, short)
-        except FileExistsError as exc:
-            raise PappascoutError(
+        except FileExistsError:
+            failure = PappascoutError(
                 f"The short report {html_path} already exists, and an old "
                 f"report is never overwritten. The Markdown report was written "
                 f"to {path}; run the command again for a new name."
-            ) from exc
+            )
         except OSError as exc:
-            with contextlib.suppress(OSError):
-                if html_path.stat().st_size == 0:
+            failure = PappascoutError(
+                f"The short report {html_path} could not be reserved: {exc}\n"
+                f"The Markdown report was written to {path}."
+            )
+        else:
+            try:
+                atomic_write_text(html_path, short)
+                outputs.append(html_rel)
+            except OSError as exc:
+                with contextlib.suppress(OSError):
                     html_path.unlink()
-            raise PappascoutError(
-                f"The short report could not be written to {html_path}: {exc}\n"
-                f"The Markdown report was written to {path}. Check the disk "
-                "space and that no sync client is holding the file open, then "
-                "run the command again."
-            ) from exc
-        outputs.append(html_rel)
+                failure = PappascoutError(
+                    f"The short report could not be written to {html_path}: "
+                    f"{exc}\nThe Markdown report was written to {path}. Check "
+                    "the disk space and that no sync client is holding the "
+                    "file open, then run the command again."
+                )
 
+    # The manifest is written whatever became of the short report: the
+    # Markdown report exists, and it is what the manifest's outputs name.
     manifest_rel = render_manifest(team_key, name)
     Manifest.new(
         result_id=str(markdown_rel),
@@ -252,6 +266,8 @@ def run(
         status="ok",
         outputs=tuple(str(o) for o in outputs),
     ).write(archive.resolve(manifest_rel))
+    if failure is not None:
+        raise failure
 
     return StageResult(
         stage=STAGE,
@@ -606,7 +622,13 @@ def _params_hash(settings: ReportSettings) -> str:
     """
     return compute_params_hash(
         {
-            "render": {"template_sha256": template_digest()},
+            "render": {
+                "template_sha256": template_digest(),
+                # The short report's format (Story 5.1) is the code of
+                # ``render/short.py`` itself -- it has no template -- so the
+                # module's source is hashed, as the template is.
+                "short_sha256": short_format_digest(),
+            },
             "report": settings.model_dump(mode="json"),
         }
     )
@@ -633,13 +655,10 @@ def read_guide_images(
     images: dict[str, bytes] = {}
     inputs: list[ManifestInput] = []
     problems: list[str] = []
-    names = sorted(
-        {
-            m.picture.image
-            for m in report.maps
-            if m.picture is not None and m.short_rounds
-        }
-    )
+    # Every map that has a picture, whether or not it has short rounds, so
+    # the short report's "the image could not be read" is never said of an
+    # image nobody tried to read.
+    names = sorted({m.picture.image for m in report.maps if m.picture is not None})
     for name in names:
         rel = guide_image(name)
         try:

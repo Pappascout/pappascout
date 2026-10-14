@@ -18,10 +18,13 @@ Both teams' tables, and three lineup filters
 :func:`~pappascout.domain.aggregate.build_report` it reads both teams'
 tables, because the picture draws both. The rule: the opponent's positions,
 deaths and grenades go **into the picture only**; every part of the line
-reads the scouted team alone, through three lineup filters -- the route's
-sample points (``own_ticks``), the site entries and the CT setup (a tick's
-or a death's lineup), and the line's grenades. ``tests/test_short_report.py``
-holds each one.
+reads the scouted team alone, through three lineup filters -- **its sample
+points** (the routes, the site entries, the CT positions), **its deaths**
+(the site entries by death and every *kuoli*), and **its grenades** (the
+line's utility). ``tests/test_short_report.py`` holds each one. The one
+place the opponent's time reaches the line is the picture's moment: the
+round's first death, of either team, moves it -- and the CT positions are
+at their own sample point, not the picture's.
 
 The picture's moment
 --------------------
@@ -52,27 +55,29 @@ What the picture draws (his answers of 2026-10-14):
 
 The line
 --------
-**T side** (his decision 1 of 2026-10-14, and the lead's A2-A3). A player
-**reached a site** when he was sampled alive on the game's ``BombsiteA`` /
-``BombsiteB`` (:data:`~pappascout.constants.SITE_AREAS`), or was killed on
-it (the kill's victim area), by the round's last sample point; the site's
-moment is the first of those. He is counted under the site by **his way in
-only**: the last junction he was seen at before that moment. His first
-junction is not a way in, so a player seen at no junction after it is
-*suoraan* (``way_in`` ``None``); a step named like the site itself is not a
-way in. The site says how many of its players died by the last sample
-point. **Any other player** is ``start -> end``: his first junction (the
-spawn stripped, :func:`~pappascout.domain.aggregate._from_first_junction`)
-and the last place he was seen alive, or where he died.
+**T side** (his decision 1 of 2026-10-14, and the lead's A2-A3 of both
+rounds). A player **reached a site** when he was sampled alive on the game's
+``BombsiteA`` / ``BombsiteB`` (:data:`~pappascout.constants.SITE_AREAS`) at
+any sample point, or **was killed on it at any moment of the round** (the
+kill's victim area); the site's moment is the earliest of those. The window
+is therefore the round for deaths and the sample grid for the living -- a
+player who walked onto a site after the last sample point and lived is not
+seen, and the legend says so. He is counted under the site by **his way in
+only**: the last junction his route was sampled at before that moment; his
+first junction is not a way in, so a player seen at no junction after it is
+*suoraan* (``way_in`` ``None``), and a step named like the site itself is
+not a way in. The site counts how many of its players died, **from the
+deaths table over the whole round**. **Any other player** is ``start -> end``:
+his first junction (the spawn stripped, :func:`~pappascout.domain.aggregate
+._from_first_junction`) and the last place he was sampled alive -- or, if he
+died at any moment, the place of the kill.
 
-**CT side** (the lead's A1 of 2026-10-14). Where each player **stands at
-the picture's moment**, by his callout, grouped by the site group its game
-area belongs to in that demo (:func:`~pappascout.domain.aggregate
-.demo_site_groups`; a place in neither group stands apart), then the
-**rotations**: players in one site's group at the moment who are seen in
-the other's later, by the last sample point. The CT walk out of the spawn
-is not the line: measured on the four teams, 152 of 230 CT players counted
-under a site had left it by the end, and 140 of them would read *suoraan*.
+**CT side** (the lead's A1 of the second round): where each CT stands at
+the **12 s sample point** -- or the round's last sample point before it,
+named -- by his callouts, grouped by place and counted; a CT killed before
+that moment is ``kuoli <place>``. No site grouping: the stack rule's site
+groups put mid, transit and spawn areas under a site and differ from demo to
+demo, and 19 of 74 rotations read off them were false.
 
 **Both sides**: the team's own smokes and fires (his decision 2: smokes
 and molotovs, flashes dropped) thrown by the last sample point, named by
@@ -85,21 +90,23 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from math import isfinite
-from typing import Any
+from typing import Any, get_args
 
-from pappascout.constants import SITE_AREAS
+from pappascout.constants import ROUND_TYPES, SITE_AREAS
 from pappascout.domain import sampling
 from pappascout.domain.aggregate import (
     RoundKey,
     _demo_place,
     _from_first_junction,
     _grenades,
+    _group_by_demo,
     _observed_area,
     _place_order,
     _position,
     _round_key,
     _round_paths,
     _route_place,
+    _sample_seconds,
     _spawn_labels,
     _token_place,
     _uncertain_callouts,
@@ -114,10 +121,10 @@ from pappascout.domain.report import (
     RoutePlace,
     ShortDeath,
     ShortGrenade,
+    ShortGrenadeType,
     ShortGroup,
     ShortPosition,
     ShortReportRules,
-    ShortRotation,
     ShortRound,
     ShortSite,
     ShortSpot,
@@ -139,21 +146,24 @@ __all__ = [
     "with_short_rounds",
 ]
 
-#: The buy types his example lists, in the long report's block order:
-#: pistol, force, eco, the half buy (his decision 3, 2026-10-14: a block of
-#: its own) and the default (``full``,
-#: :data:`~pappascout.constants.ROUND_TYPE_FI`). Overtime is not in it.
-SHORT_ROUND_TYPES: tuple[str, ...] = ("pistol", "force", "eco", "half", "full")
+#: The buy types the short report shows: every round type but overtime and
+#: the anomaly -- his example's pistol, force, eco and default, and the half
+#: buy (his decision 3, 2026-10-14). Derived from
+#: :data:`~pappascout.constants.ROUND_TYPES` rather than listed, so it cannot
+#: drift from it; the **order** the blocks print in is ``render``'s, its
+#: ``ROUND_TYPE_ORDER``, which ``domain`` may not import (the layering rule).
+SHORT_ROUND_TYPES: tuple[str, ...] = tuple(
+    t for t in ROUND_TYPES if t not in ("ot", "anomaly")
+)
 #: His decision 4 of 2026-10-06: the three latest.
 SHORT_ROUNDS_PER_BLOCK = 3
 #: His decision 2 of 2026-10-06: 12 s after freeze end ...
 PICTURE_SECONDS = 12.0
 #: ... or 3 s before the first death, if that is earlier.
 PICTURE_BEFORE_DEATH_SECONDS = 3.0
-#: The utility the line names and the picture draws: smokes and fires (his
-#: decision 2 of 2026-10-14). ``molotov`` and ``incendiary`` are the two
-#: sides' fire.
-SHORT_GRENADES: tuple[str, ...] = ("smoke", "molotov", "incendiary")
+#: The grenades the line names and the picture draws -- the report model's
+#: :data:`~pappascout.domain.report.ShortGrenadeType`, read from it.
+SHORT_GRENADES: tuple[str, ...] = get_args(ShortGrenadeType)
 _FIRES = frozenset({"molotov", "incendiary"})
 #: A fire's nominal burn in seconds: the figure
 #: :func:`~pappascout.domain.aggregate._detonations` states (*"a molotov
@@ -226,6 +236,19 @@ def _place(token: Any) -> RoutePlace:
     )
 
 
+def _death_place(
+    death: Mapping[str, Any], callouts: MapCallouts | None, uncertain: frozenset[str]
+) -> RoutePlace:
+    """Where a kill happened, named as a route names a death's step."""
+    place = _route_place(
+        _observed_area(death["victim_area"]),
+        callouts,
+        uncertain,
+        _position(death, "victim_area"),
+    )
+    return RoutePlace(area=place.label, flag=place.flag)
+
+
 def _order(place: RoutePlace | None) -> tuple:
     """The long report's place order (:func:`~pappascout.domain.aggregate
     ._place_order`); no place (*suoraan*) after every named one."""
@@ -256,11 +279,10 @@ def short_rounds_for(
     lineup_keys: Iterable[str],
     demo_order: Mapping[str, int],
     callouts: MapCallouts | None,
-    site_groups: Mapping[str, Mapping[str, str] | None] | None = None,
 ) -> list[ShortRound]:
     """One map's short rounds: per side (T, CT) and per
     :data:`SHORT_ROUND_TYPES` type, the :data:`SHORT_ROUNDS_PER_BLOCK`
-    latest, newest first.
+    first in the demo order, the later round first inside a demo.
 
     Args:
         rows: The map's ``CLASSIFIED`` rows (the scouted team's).
@@ -271,12 +293,8 @@ def short_rounds_for(
             so a generator is not consumed by the first of its readers.
         demo_order: ``map_demo_id`` -> place, newest first
             (:func:`~pappascout.domain.aggregate.demo_order_of`). A demo it
-            does not place sorts after, by its id. Inside a demo the later
-            round comes first.
+            does not place sorts after, by its id.
         callouts: The map's callout table.
-        site_groups: ``map_demo_id`` -> that demo's site groups, for the CT
-            setup; a demo missing or ``None`` has none, and its places stand
-            apart.
     """
     own = tuple(lineup_keys)
     own_set = set(own)
@@ -311,7 +329,6 @@ def short_rounds_for(
                     events,
                     own_set,
                     callouts,
-                    (site_groups or {}).get(key[0]) or {},
                 )
                 for key in outcome
             )
@@ -329,36 +346,37 @@ def _short_round(
     events: Sequence[Mapping[str, Any]],
     own: set[str],
     callouts: MapCallouts | None,
-    groups_of: Mapping[str, str],
 ) -> ShortRound:
     uncertain = _uncertain_callouts(callouts)
     time_ticks = [
         t for t in round_ticks if t["sample_kind"] == sampling.TIME_SAMPLE
     ]
-    moments = sorted({float(t["sample_t_s"]) for t in time_ticks})
+    moments = sorted({_sample_seconds(t) for t in time_ticks})
     last = moments[-1] if moments else None
-    first_death = min(
-        (
-            float(d["t_s"])
-            for d in round_deaths
-            if d["t_s"] is not None and d["t_s"] >= 0
-        ),
-        default=None,
-    )
+    timed_deaths = [
+        d for d in round_deaths if d["t_s"] is not None and d["t_s"] >= 0
+    ]
+    first_death = min((float(d["t_s"]) for d in timed_deaths), default=None)
     asked, moment, after = picture_moment(moments, first_death)
+    # The second lineup filter: the scouted team's own deaths, the earliest
+    # per player (a player dies once; a second row is a broken table).
+    own_deaths: dict[str, Mapping[str, Any]] = {}
+    for d in sorted(timed_deaths, key=lambda d: d["t_s"]):
+        if d["victim_lineup_key"] in own:
+            own_deaths.setdefault(str(d["victim_id"]), d)
 
     sites: list[ShortSite] = []
     groups: list[ShortGroup] = []
     without = 0
     setup: list[ShortSpot] = []
-    rotations: list[ShortRotation] = []
+    setup_seconds: float | None = None
     if side == "T":
         sites, groups, without = _t_line(
-            paths, time_ticks, round_deaths, own, last, callouts, uncertain
+            paths, time_ticks, own_deaths, own, callouts, uncertain
         )
-    elif moment is not None:
-        setup, rotations = _ct_line(
-            time_ticks, own, moment, callouts, uncertain, groups_of
+    else:
+        setup, setup_seconds = _ct_line(
+            time_ticks, own_deaths, own, moments, callouts, uncertain
         )
 
     utility: dict[tuple[str, RoutePlace], int] = {}
@@ -416,9 +434,7 @@ def _short_round(
             )
 
     at_moment = [
-        t
-        for t in time_ticks
-        if moment is not None and float(t["sample_t_s"]) == moment
+        t for t in time_ticks if moment is not None and _sample_seconds(t) == moment
     ]
     return ShortRound(
         map_demo_id=key[0],
@@ -430,7 +446,7 @@ def _short_round(
         groups=groups,
         players_without_route=without,
         setup=setup,
-        rotations=rotations,
+        setup_seconds=setup_seconds,
         last_sample_seconds=last,
         utility=[
             ShortUtility(grenade_type=gtype, place=place, count=n)
@@ -455,10 +471,9 @@ def _short_round(
                 z=d["victim_z"],
                 seconds=float(d["t_s"]),
             )
-            for d in round_deaths
+            for d in timed_deaths
             if moment is not None
-            and d["t_s"] is not None
-            and 0 <= d["t_s"] <= moment
+            and d["t_s"] <= moment
             and d["victim_side"] in ("T", "CT")
             and _finite(d["victim_x"], d["victim_y"], d["victim_z"])
         ],
@@ -469,9 +484,8 @@ def _short_round(
 def _t_line(
     paths: Mapping[str, list],
     time_ticks: Sequence[Mapping[str, Any]],
-    round_deaths: Sequence[Mapping[str, Any]],
+    own_deaths: Mapping[str, Mapping[str, Any]],
     own: set[str],
-    last: float | None,
     callouts: MapCallouts | None,
     uncertain: frozenset[str],
 ) -> tuple[list[ShortSite], list[ShortGroup], int]:
@@ -482,42 +496,32 @@ def _t_line(
         site: _route_place(area, callouts, uncertain).label
         for site, area in SITE_AREAS.items()
     }
-    # Each own player's first moment on a site: sampled alive on it, or
-    # killed on it, by the last sample point (the second lineup filter).
+    # Each own player's first moment on a site: sampled alive on it (the
+    # first lineup filter), or killed on it at any moment of the round.
     entry: dict[str, tuple[float, str]] = {}
     for t in time_ticks:
         site = site_of.get(t["area"])
         if site is not None and t["lineup_key"] in own and t["is_alive"]:
-            seconds = float(t["sample_t_s"])
+            seconds = _sample_seconds(t)
             player = str(t["player_id"])
             if player not in entry or seconds < entry[player][0]:
                 entry[player] = (seconds, site)
-    for d in round_deaths:
+    for player, d in own_deaths.items():
         site = site_of.get(_observed_area(d["victim_area"]))
-        if (
-            site is not None
-            and d["victim_lineup_key"] in own
-            and d["t_s"] is not None
-            and last is not None
-            and 0 <= d["t_s"] <= last
+        if site is not None and (
+            player not in entry or d["t_s"] < entry[player][0]
         ):
-            player = str(d["victim_id"])
-            if player not in entry or d["t_s"] < entry[player][0]:
-                entry[player] = (float(d["t_s"]), site)
+            entry[player] = (float(d["t_s"]), site)
 
+    # The site players are the entries themselves -- so the lineup filters
+    # above keep the opponent out of them, and a player killed on the site
+    # with no route still counts (*suoraan*).
     ways: dict[str, Counter[RoutePlace | None]] = {}
     died: Counter[str] = Counter()
     first: dict[str, float] = {}
-    killed_on_site = {
-        str(d["victim_id"]) for d in round_deaths if d["victim_lineup_key"] in own
-    }
-    # The site players are the entries themselves -- so the lineup filter
-    # above is what keeps the opponent out of them, and a player killed on
-    # the site with no route still counts (*suoraan*).
     for player, (moment, site) in entry.items():
-        tokens = paths.get(player, [])
         seen = _from_first_junction(
-            [tok for tok in tokens if tok.fate == "seen"], spawns
+            [tok for tok in paths.get(player, []) if tok.fate == "seen"], spawns
         )
         before = [
             tok
@@ -528,9 +532,7 @@ def _t_line(
         # started, not a way in, so it alone leaves him *suoraan*.
         way_in = _place(before[-1]) if len(before) >= 2 else None
         ways.setdefault(site, Counter())[way_in] += 1
-        died[site] += (
-            tokens[-1].fate == "died" if tokens else player in killed_on_site
-        )
+        died[site] += player in own_deaths
         first[site] = min(first.get(site, moment), moment)
 
     groups: Counter[tuple[RoutePlace | None, RoutePlace | None, bool]] = Counter()
@@ -541,15 +543,18 @@ def _t_line(
         seen = _from_first_junction(
             [tok for tok in tokens if tok.fate == "seen"], spawns
         )
-        dead = bool(tokens) and tokens[-1].fate == "died"
-        if seen or dead:
-            start = _place(seen[0]) if seen else None
-            end = _place(tokens[-1] if dead else seen[-1])
-            if end == start and not dead:
-                end = None
-            groups[(start, end, dead)] += 1
-        else:
+        death = own_deaths.get(player)
+        if not seen and death is None:
             without += 1
+            continue
+        start = _place(seen[0]) if seen else None
+        if death is not None:
+            end: RoutePlace | None = _death_place(death, callouts, uncertain)
+        else:
+            end = _place(seen[-1])
+            if end == start:
+                end = None
+        groups[(start, end, death is not None)] += 1
 
     sites = [
         ShortSite(
@@ -585,71 +590,53 @@ def _t_line(
 
 def _ct_line(
     time_ticks: Sequence[Mapping[str, Any]],
+    own_deaths: Mapping[str, Mapping[str, Any]],
     own: set[str],
-    moment: float,
+    moments: Sequence[float],
     callouts: MapCallouts | None,
     uncertain: frozenset[str],
-    groups_of: Mapping[str, str],
-) -> tuple[list[ShortSpot], list[ShortRotation]]:
-    """The CT setup at the picture's moment and the rotations after it."""
-    own_alive = [t for t in time_ticks if t["lineup_key"] in own and t["is_alive"]]
-    spots: Counter[tuple[str | None, RoutePlace]] = Counter()
-    start: dict[str, str] = {}
-    for t in own_alive:
-        if float(t["sample_t_s"]) != moment:
-            continue
-        area = _observed_area(t["area"])
-        site = groups_of.get(area) if area is not None else None
-        place = _route_place(area, callouts, uncertain, _position(t, "area"))
-        spots[(site, RoutePlace(area=place.label, flag=place.flag))] += 1
-        if site is not None:
-            start[str(t["player_id"])] = site
-
-    moved: dict[tuple[str, str], list[float]] = {}
-    gone: set[str] = set()
-    for t in sorted(own_alive, key=lambda t: float(t["sample_t_s"])):
-        player = str(t["player_id"])
-        if float(t["sample_t_s"]) <= moment or player not in start or player in gone:
-            continue
-        area = _observed_area(t["area"])
-        site = groups_of.get(area) if area is not None else None
-        if site is not None and site != start[player]:
-            gone.add(player)
-            moved.setdefault((start[player], site), []).append(
-                float(t["sample_t_s"])
+) -> tuple[list[ShortSpot], float | None]:
+    """Where the CTs stand at the 12 s sample point, or the last one before
+    it, and where those killed by then died (the module's docstring)."""
+    before = [m for m in moments if m <= PICTURE_SECONDS]
+    if not before:
+        return [], None
+    at = max(before)
+    spots: Counter[tuple[RoutePlace, bool]] = Counter()
+    for t in time_ticks:
+        if t["lineup_key"] in own and t["is_alive"] and _sample_seconds(t) == at:
+            place = _route_place(
+                _observed_area(t["area"]), callouts, uncertain, _position(t, "area")
             )
-
-    site_rank = {"A": 0, "B": 1, None: 2}
+            spots[(RoutePlace(area=place.label, flag=place.flag), False)] += 1
+    for d in own_deaths.values():
+        if d["t_s"] <= at:
+            spots[(_death_place(d, callouts, uncertain), True)] += 1
     return (
         [
-            ShortSpot(site=site, place=place, players=n)
-            for (site, place), n in sorted(
+            ShortSpot(place=place, players=n, died=died)
+            for (place, died), n in sorted(
                 spots.items(),
-                key=lambda item: (site_rank[item[0][0]], -item[1], _order(item[0][1])),
+                key=lambda item: (item[0][1], -item[1], _order(item[0][0])),
             )
         ],
-        [
-            ShortRotation(
-                from_site=a, to_site=b, players=len(times), seconds=min(times)
-            )
-            for (a, b), times in sorted(moved.items())
-        ],
+        at,
     )
 
 
 def _rules(ticks: Sequence[Mapping[str, Any]]) -> ShortReportRules:
     grid = sorted(
         {
-            float(t["sample_t_s"])
+            _sample_seconds(t)
             for t in ticks
             if t["sample_kind"] == sampling.TIME_SAMPLE
-            and t["sample_t_s"] is not None
         }
     )
     steps = {round(b - a, 6) for a, b in zip(grid, grid[1:])}
     return ShortReportRules(
         round_types=list(SHORT_ROUND_TYPES),
         rounds_per_block=SHORT_ROUNDS_PER_BLOCK,
+        grenades=list(SHORT_GRENADES),
         picture_seconds=PICTURE_SECONDS,
         before_death_seconds=PICTURE_BEFORE_DEATH_SECONDS,
         fire_burn_seconds=FIRE_BURN_SECONDS,
@@ -667,7 +654,6 @@ def with_short_rounds(
     events: Sequence[Mapping[str, Any]],
     deaths: Sequence[Mapping[str, Any]],
     callouts: Mapping[str, MapCallouts],
-    site_groups: Mapping[str, Mapping[str, str] | None],
 ) -> Report:
     """The report with every map's short rounds, its picture and the rules
     filled in: the **second builder** (the module's docstring).
@@ -677,32 +663,36 @@ def with_short_rounds(
     handed; the ``aggregate`` stage has them before its lineup filter. The
     maps, their demos and their order are the report's own
     (:attr:`MapReport.played_maps`), so the two reports cannot disagree about
-    which round is the newest.
-
-    Args:
-        site_groups: ``map_demo_id`` -> the demo's site groups
-            (:func:`~pappascout.domain.aggregate.demo_site_groups`).
+    which round comes first.
     """
+    tables = {
+        name: _group_by_demo(rows)
+        for name, rows in (
+            ("classified", classified),
+            ("ticks", ticks),
+            ("events", events),
+            ("deaths", deaths),
+        )
+    }
     maps = []
     for map_report in report.maps:
-        wanted = {entry.map_demo_id for entry in map_report.played_maps}
-
-        def of_map(rows: Sequence[Mapping[str, Any]]) -> list:
-            return [r for r in rows if str(r["map_demo_id"]) in wanted]
-
+        demos = [entry.map_demo_id for entry in map_report.played_maps]
+        of_map = {
+            name: [row for demo in demos for row in grouped.get(demo, [])]
+            for name, grouped in tables.items()
+        }
         map_callouts = callouts.get(map_report.map_name)
         maps.append(
             map_report.model_copy(
                 update={
                     "short_rounds": short_rounds_for(
-                        of_map(classified),
-                        of_map(ticks),
-                        of_map(events),
-                        of_map(deaths),
+                        of_map["classified"],
+                        of_map["ticks"],
+                        of_map["events"],
+                        of_map["deaths"],
                         report.team.lineup_keys,
                         demo_order_of(map_report.played_maps),
                         map_callouts,
-                        site_groups,
                     ),
                     "picture": map_picture(map_callouts),
                 }

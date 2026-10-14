@@ -330,14 +330,16 @@ def reports_dir(team_key: str) -> PurePosixPath:
 #: list of directory names copied into a stage is a second one.
 #:
 #: What is deliberately **not** here is as much of the contract as what is.
-#: The archive holds three trees that a run does not own, and a check that
+#: The archive holds four trees that a run does not own, and a check that
 #: walked them would report the human's own files as the tool's faults:
 #:
 #: * ``raw/faceit`` is an HTTP cache and may be emptied at any time;
 #: * ``import/`` is the human's inbox (AD-8) and holds hand-named files --
 #:   with no download authorisation it is the **only** route a demo takes
 #:   into the archive;
-#: * ``logs/<host>/`` is per-machine by design.
+#: * ``logs/<host>/`` is per-machine by design;
+#: * ``callouts/`` holds the human's guide images, which ``render`` reads
+#:   for the short report (Story 5.1, :data:`GUIDE_IMAGES_DIR`).
 RESULT_AREAS: tuple[PurePosixPath, ...] = (
     index_dir(),
     demos_root(),
@@ -397,8 +399,9 @@ def report_markdown(team_key: str, filename: str) -> PurePosixPath:
 
 def report_html(team_key: str, report_filename: str) -> PurePosixPath:
     """The short report (Story 5.1) beside its Markdown report:
-    ``<report name without .md>.html``. Its name is derived from the
-    Markdown report's, which is reserved atomically, so it is unique too."""
+    ``<report name without .md>.html``. Unique by its own reservation, not
+    by the Markdown's alone: ``render.reserve_path`` skips an ordinal whose
+    ``.html`` exists, and the stage creates the ``.html`` exclusively."""
     stem = report_filename.removesuffix(".md")
     return reports_dir(team_key) / safe_component(f"{stem}.html", "report_filename")
 

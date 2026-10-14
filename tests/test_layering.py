@@ -220,6 +220,10 @@ def test_domain_does_no_file_io_except_settings_loading() -> None:
 #: ``_check_the_index_is_the_source`` (``domain/report.py``)
 #:     refuses a demo outside the match index that carries an opponent. It
 #:     reads the presence and never the value, as ``build_view`` does.
+#: ``_empty_is_not_a_name`` (``domain/report.py``, found when the finder
+#:     learned the string forms in Story 5.1's second round)
+#:     is ``PlayedMap``'s ``@field_validator("opponent")``: it turns a blank
+#:     name into ``None``. It reads the value only to normalise it.
 #: ``match_index_input`` (``stages/aggregate.py``)
 #:     copies it into the manifest's digest of the match index, so a renamed
 #:     opponent re-runs the aggregate. A move into an identity, not a
@@ -233,7 +237,10 @@ OPPONENT_READERS: dict[str, set[str]] = {
     "render/view.py": {"_played_map_line", "build_view", "_route_heading"},
     "render/short.py": {"_round_meta"},
     "domain/aggregate.py": {"played_maps_for"},
-    "domain/report.py": {"_check_the_index_is_the_source"},
+    "domain/report.py": {
+        "_check_the_index_is_the_source",
+        "_empty_is_not_a_name",
+    },
     "stages/aggregate.py": {"match_index_input"},
 }
 
@@ -249,17 +256,22 @@ MODULE_LEVEL = "<module>"
 
 
 def _reads(node: ast.AST, attribute: str) -> bool:
-    """``x.<attribute>``, or ``getattr(x, "<attribute>"...)`` -- the string
-    form a guard reading only attributes would miss (Story 5.1's review)."""
+    """A read of ``<attribute>`` in any form the tree could use: ``x.<a>``;
+    ``x["<a>"]`` (a ``model_dump()`` or ``vars()`` row); and the name as a
+    call's argument -- ``getattr(x, "<a>")``, ``hasattr``,
+    ``attrgetter("<a>")``, ``pl.col("<a>")``, ``row.get("<a>")`` (Story 5.1's
+    two review rounds)."""
     if isinstance(node, ast.Attribute) and node.attr == attribute:
         return True
-    return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in {"getattr", "hasattr"}
-        and len(node.args) >= 2
-        and isinstance(node.args[1], ast.Constant)
-        and node.args[1].value == attribute
+    if (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.slice, ast.Constant)
+        and node.slice.value == attribute
+    ):
+        return True
+    return isinstance(node, ast.Call) and any(
+        isinstance(arg, ast.Constant) and arg.value == attribute
+        for arg in node.args
     )
 
 
@@ -287,12 +299,16 @@ def test_the_guard_runs_over_every_module() -> None:
     (mark,) = test_the_opponent_is_only_read_where_it_is_stated.pytestmark
     assert list(mark.args[1]) == ALL_MODULES
     assert set(OPPONENT_READERS) < set(ALL_MODULES)
-    assert "domain/short_report.py" in ALL_MODULES
+    # A top-level module, a package's module and a package's __init__.
+    assert {"constants.py", "domain/short_report.py", "cli/__init__.py"} <= set(
+        ALL_MODULES
+    )
 
 
-def test_the_reader_finder_sees_every_form() -> None:
-    """The guard's own reach (Story 5.1's review): the attribute, the
-    ``getattr`` string, and a read outside every function."""
+def test_the_reader_finder_sees_the_listed_forms() -> None:
+    """The guard's own reach, form by form: the attribute, the subscript,
+    ``getattr``, ``hasattr``, ``attrgetter``, ``pl.col``, a nested function
+    and a read outside every function -- and not a longer name."""
     source = "\n".join(
         [
             "f = lambda p: p.opponent",
@@ -304,6 +320,14 @@ def test_the_reader_finder_sees_every_form() -> None:
             "    return inner",
             "def k(p):",
             "    return p.opponents",
+            "def m(p):",
+            "    return hasattr(p, 'opponent')",
+            "def n(rows):",
+            "    return [r['opponent'] for r in rows]",
+            "def o(p):",
+            "    return attrgetter('opponent')(p)",
+            "def q(df):",
+            "    return df.select(pl.col('opponent'))",
         ]
     )
     assert _functions_reading(ast.parse(source), "opponent") == {
@@ -311,6 +335,10 @@ def test_the_reader_finder_sees_every_form() -> None:
         "g",
         "h",
         "inner",
+        "m",
+        "n",
+        "o",
+        "q",
     }
 
 

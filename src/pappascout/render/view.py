@@ -195,6 +195,7 @@ from pappascout.domain.report import (
 from pappascout.errors import PappascoutError
 
 __all__ = [
+    "SHORT_REPORT_VIEW_PARTS",
     "GRENADE_TYPE_FI",
     "GRENADE_ORDER",
     "ROUND_TYPE_ORDER",
@@ -237,6 +238,19 @@ __all__ = [
     "times_text",
     "players_text",
 ]
+
+#: This module's private parts that the short report (Story 5.1,
+#: :mod:`pappascout.render.short`) writes with, named here as **one
+#: contract**, as ``domain.aggregate.SHORT_REPORT_PARTS`` names the domain's:
+#: a change to any of them reaches a second report. ``tests/test_short_report
+#: .py`` holds the short report's private reads of this module -- imports and
+#: module-alias attributes alike -- to exactly this list.
+SHORT_REPORT_VIEW_PARTS: tuple[str, ...] = (
+    "_Flags",
+    "_grenade",
+    "_route_place_label",
+    "_seconds",
+)
 
 #: The grenade types' Finnish names. These are **presentation**, so they live
 #: in the render layer and not in ``constants``: ``report.json``'s keys stay

@@ -770,6 +770,8 @@ def test_every_hashed_split_and_part_field_moves_the_hash(tmp_path: Path) -> Non
     split = table["de_nuke"]["Outside"].split
     same = _digest(table)
     split_variants = {
+        # Hashed since Story 5.1: the short report draws on the image.
+        "image": {"image": "b.png"},
         "fit": {"fit": split.fit.model_copy(update={"sx": 1.5})},
         "zmin": {"zmin": -400.0},
         "zmax": {"zmax": -300.0},
@@ -821,8 +823,8 @@ def test_every_hashed_split_and_part_field_moves_the_hash(tmp_path: Path) -> Non
 
 
 def test_no_provenance_of_a_split_moves_the_hash(tmp_path: Path) -> None:
-    """The split's image and source, and a part's source, note and
-    junction_source, are provenance: editing them does not re-run
+    """The split's source, and a part's source, note and junction_source,
+    are provenance (the image is not since Story 5.1): editing them does not re-run
     ``aggregate``. Every field of the two models is either hashed or listed
     here, so a new field has to be placed on one side."""
     table = _hash_table(
@@ -833,7 +835,7 @@ def test_no_provenance_of_a_split_moves_the_hash(tmp_path: Path) -> None:
     )
     split = table["de_nuke"]["Outside"].split
     same = _digest(table)
-    split_provenance = {"image": "b.png", "source": "another"}
+    split_provenance = {"source": "another"}
     part_provenance = {
         "source": "another",
         "note": "a note",

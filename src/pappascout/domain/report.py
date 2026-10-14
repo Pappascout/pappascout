@@ -222,8 +222,8 @@ __all__ = [
     "ShortWay",
     "ShortSite",
     "ShortGroup",
+    "ShortGrenadeType",
     "ShortSpot",
-    "ShortRotation",
     "ShortUtility",
     "ShortRound",
     "ShortReportRules",
@@ -574,8 +574,8 @@ REPORT_SCHEMA_VERSION = "22.0.0"
 REPORT_SCHEMA_CHANGE = (
     "Version 22.0.0 carries the short report: per map, side and buy type the "
     "latest rounds with their line and their picture's positions; an older "
-    "report holds none and would read as a short report with no rounds, "
-    "which this version refuses."
+    "report would read as one whose short report was not built, which this "
+    "version refuses."
 )
 
 
@@ -3057,6 +3057,12 @@ def _statistic_places(sides: Sequence["SideReport"]) -> set[str]:
 # -- The short report (Story 5.1) ------------------------------------------------
 
 
+#: The grenades the short report names and draws: smokes and the two
+#: sides' fires (his decision 2 of 2026-10-14). The one list -- the domain's
+#: :data:`~pappascout.domain.short_report.SHORT_GRENADES` is read from it.
+ShortGrenadeType = Literal["smoke", "molotov", "incendiary"]
+
+
 class ShortPosition(_Node):
     """A position on the map -- a player, a death or a grenade -- with the
     side whose colour it is drawn in."""
@@ -3089,7 +3095,7 @@ class ShortGrenade(ShortPosition):
     on: a smoke's **throw** and a fire's **landing** (the reason is in
     :mod:`pappascout.domain.short_report`)."""
 
-    grenade_type: str
+    grenade_type: ShortGrenadeType
     seconds: float = Field(ge=0)
 
 
@@ -3136,37 +3142,20 @@ class ShortGroup(_Node):
 
 
 class ShortSpot(_Node):
-    """A CT setup's place at the picture's moment (the lead's decision A1
-    of 2026-10-14): the place by his callout, and the site group its game
-    area belongs to in that demo (:func:`~pappascout.domain.sampling
-    .site_groups`), or ``None`` where the area belongs to neither."""
+    """Where CT players stood at the setup's sample point, by his callout,
+    counted (the lead's decision A1 of 2026-10-14, second round): a place
+    they were alive at, or -- ``died`` -- the place a death before that
+    moment happened, from the deaths table."""
 
-    site: SiteGroup | None
     place: RoutePlace
     players: int = Field(ge=1)
-
-
-class ShortRotation(_Node):
-    """CT players seen in one site's group at the picture's moment and in
-    the other's later, by the round's last sample point; ``seconds`` is the
-    first sample point one of them was seen there."""
-
-    from_site: SiteGroup
-    to_site: SiteGroup
-    players: int = Field(ge=1)
-    seconds: float = Field(ge=0)
-
-    @model_validator(mode="after")
-    def _check_it_moves(self) -> ShortRotation:
-        if self.from_site == self.to_site:
-            raise ValueError("a rotation goes from one site to the other")
-        return self
+    died: bool
 
 
 class ShortUtility(_Node):
     """The team's own grenades of one type landing at one place."""
 
-    grenade_type: str
+    grenade_type: ShortGrenadeType
     place: RoutePlace
     count: int = Field(ge=1)
 
@@ -3175,8 +3164,8 @@ class ShortRound(_Node):
     """One round of the short report: the line's parts and the picture.
 
     The T side's line is :attr:`sites`, :attr:`groups` and
-    :attr:`players_without_route`; the CT side's is :attr:`setup` and
-    :attr:`rotations`. Both carry :attr:`utility`.
+    :attr:`players_without_route`; the CT side's is :attr:`setup`, at
+    :attr:`setup_seconds`. Both carry :attr:`utility`.
 
     ``players_without_route`` counts the scouted team's players with no
     junction path to print who neither reached a site nor died: never
@@ -3203,7 +3192,7 @@ class ShortRound(_Node):
     groups: list[ShortGroup]
     players_without_route: int = Field(ge=0)
     setup: list[ShortSpot]
-    rotations: list[ShortRotation]
+    setup_seconds: float | None
     last_sample_seconds: float | None
     utility: list[ShortUtility]
     first_death_seconds: float | None
@@ -3221,12 +3210,13 @@ class ShortRound(_Node):
         moment = self.moment_seconds
         if self.players_sampled > self.players_in_round:
             raise ValueError("a sample point holds more players than the round")
+        if bool(self.setup) and self.setup_seconds is None:
+            raise ValueError("a CT setup names the sample point it is at")
         if moment is None:
             if (
                 self.alive
                 or self.deaths
                 or self.grenades
-                or self.setup
                 or self.moment_after_asked
                 or self.players_sampled
             ):
@@ -3260,6 +3250,7 @@ class ShortReportRules(_Node):
 
     round_types: list[RoundType] = Field(min_length=1)
     rounds_per_block: int = Field(ge=1)
+    grenades: list[ShortGrenadeType] = Field(min_length=1)
     picture_seconds: float = Field(gt=0)
     before_death_seconds: float = Field(ge=0)
     fire_burn_seconds: float = Field(gt=0)
@@ -3368,8 +3359,10 @@ class MapReport(_Node):
     #: and a part shares one flag with any area of its name.
     places: list[PlaceName]
     #: The short report's rounds (Story 5.1, schema 22.0.0): per side and
-    #: per :attr:`ShortReportRules.round_types` type, the latest rounds,
-    #: newest first. **``None`` is "not computed" and ``[]`` is "computed,
+    #: per :attr:`ShortReportRules.round_types` type, the first rounds in the
+    #: map's demo order (:attr:`played_maps`: newest first where the match
+    #: index dates them, then by demo id) and, inside a demo, the later round
+    #: first -- the latest only as far as the dates say. **``None`` is "not computed" and ``[]`` is "computed,
     #: and the map has no such round"** -- the two are kept apart rather than
     #: defaulted into one, and :attr:`Report.short_report` says which
     #: (:meth:`Report._check_the_short_report_is_whole`).

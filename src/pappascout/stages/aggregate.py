@@ -92,8 +92,9 @@ Story 4.17, with a region's :data:`HASHED_REGION_FIELDS` and a part's
 ``broad``, Story 4.20): editing one of them -- or adding or removing an entry
 -- re-runs the stage, and so does **reordering a split's parts**, because the
 first part in table order takes a spot two parts claim; editing a source, a
-note, a neighbour count, a split's image, a region's words, a comment or the
-order of the areas does not.
+note, a neighbour count, a region's words, a comment or the order of the
+areas does not. A split's image is hashed since Story 5.1: it names the guide
+image the short report draws on (``MapReport.picture``).
 """
 
 from __future__ import annotations
@@ -130,7 +131,6 @@ from pappascout.domain.aggregate import (
     SLUG_FALLBACK,
     MatchFact,
     build_report,
-    demo_site_groups,
     lineups_of_same_team,
     match_of,
     roster_entries,
@@ -901,12 +901,6 @@ def _aggregate(
         events=pl.concat(event_frames).to_dicts(),
         deaths=pl.concat(death_frames).to_dicts(),
         callouts=callouts,
-        # The CT setup's site groups: the stack rule's own reading of each
-        # demo's point cloud, under the same thresholds.
-        site_groups={
-            demo: demo_site_groups(cloud, thresholds)
-            for demo, cloud in point_clouds.items()
-        },
     )
 
 
@@ -1836,9 +1830,12 @@ HASHED_CALLOUT_FIELDS: tuple[str, ...] = (
 #: decide whether a position is split at all -- and each part's name,
 #: half-cells, boxes, regions and broad (Story 4.20), junction and confidence
 #: -- **in the parts' order**, which the hashed list keeps, because table
-#: order decides a spot two parts claim. The ``image``, every ``source`` and
-#: a region's ``words`` are provenance.
+#: order decides a spot two parts claim -- and, since Story 5.1, the
+#: ``image``, which is no longer provenance: it reaches ``report.json`` as
+#: the short report's picture (``MapReport.picture``). Every ``source`` and a
+#: region's ``words`` are provenance.
 HASHED_SPLIT_FIELDS: tuple[str, ...] = (
+    "image",
     "fit",
     "zmin",
     "zmax",

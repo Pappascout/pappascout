@@ -10,15 +10,18 @@ part, every position and every rule the legend states comes from
 The vocabulary is Finnish, as all report content is (AD-11's boundary);
 everything else here is English. A place is written by the long report's own
 function (:func:`~pappascout.render.view._route_place_label`) with an HTML
-escape instead of its Markdown one, so a reader of both reports meets one
-vocabulary and one set of marks.
+escape instead of its Markdown one, and the arrow, the seconds, the grenade
+names, the date and opponent marks and the block order are the long
+report's too -- the private ones named as one contract,
+:data:`~pappascout.render.view.SHORT_REPORT_VIEW_PARTS`.
 
 The picture is the map's guide image (:attr:`~pappascout.domain.report
 .MapReport.picture`) with the positions projected by each floor's fit
 (:meth:`~pappascout.domain.report.PictureFit.pixel`), each position by the
-floor its height is on (Nuke draws its lower floor apart). Smokes and fires
-are drawn first, then the living players as dots and the dead as crosses,
-each in its side's colour: CT blue, T red.
+floor its height is on (Nuke draws its lower floor apart; the floors cover
+every height, :class:`~pappascout.domain.report.MapPicture`). Smokes and
+fires are drawn first, then the living players as dots and the dead as
+crosses, each in its side's colour: CT blue, T red.
 """
 
 from __future__ import annotations
@@ -30,7 +33,6 @@ from collections.abc import Mapping
 
 from PIL import Image, ImageDraw, UnidentifiedImageError
 
-from pappascout.constants import seconds_label
 from pappascout.domain.report import (
     MapPicture,
     MapReport,
@@ -43,11 +45,16 @@ from pappascout.domain.report import (
 )
 from pappascout.render.view import (
     MATCH_DATE_MISSING,
+    MATCH_NOT_INDEXED,
+    OPPONENT_MISSING,
+    ROUND_TYPE_ORDER,
+    ROUTE_ARROW,
     ROUTE_DIED,
     UNKNOWN_AREA,
     _Flags,
     _grenade,
     _route_place_label,
+    _seconds,
 )
 
 __all__ = ["render_short_report", "image_problem"]
@@ -68,10 +75,6 @@ SIDE_COLOUR: dict[str, tuple[int, int, int]] = {
 }
 SMOKE_FILL = (220, 220, 220, 120)
 FIRE_FILL = (249, 115, 22, 200)
-ARROW = "→"
-#: An undated demo's label is its id, shortened past this many characters
-#: to its head and tail -- the tail keeps a best-of's ``-0`` / ``-1`` apart.
-DEMO_LABEL_MAX = 24
 
 TITLE_FI = "{team} ANALYYSI"
 PLAYED_MAPS_FI = "PELATUT KARTAT"
@@ -91,14 +94,12 @@ OUTCOME_FI: dict[bool | None, str] = {
 }
 VERSUS_FI = "vs"
 ROUND_FI = "kierros {round_no}"
-DEMO_FI = "demo {label}"
 SITE_FI = "{site}-sitelle {seconds} s: {ways}"
 SITE_DIED_FI = " ({died} kuoli)"
 DIRECT_FI = "suoraan"
-NO_SITE_FI = "ei sitellä {seconds} s mennessä"
+NO_SITE_FI = "ei sitellä"
 NO_ROUTE_FI = "{players} ilman reittiä"
-SETUP_FI = "asetelma {seconds} s: {spots}"
-ROTATION_FI = "kierto {players} {from_site} {arrow} {to_site} ({seconds} s)"
+SETUP_FI = "{seconds} s: {spots}"
 PICTURE_FI = "Kuva {seconds} s"
 PICTURE_DEATH_FI = " (ensimmäinen kuolema {seconds} s)"
 PICTURE_FIRST_SAMPLE_FI = ", ensimmäinen näytepiste"
@@ -113,31 +114,42 @@ LEGEND_FI = (
     "Kuva: piste = elossa, risti = kuollut kuolinpaikallaan; punainen T, "
     "sininen CT. Harmaa ympyrä = savu (heitetty ennen kuvan hetkeä, "
     "piirretty paikkaan johon se jäi; voi olla vielä ilmassa), oranssi = "
-    "molotov tai poltto (syttynyt alle {fire} s ennen; ilmassa räjähtäneet, "
-    "{airburst} s tai myöhemmin heitosta, jätetty pois); reunan väri = "
-    "heittäjän puoli. Kuvan hetki: {picture} s freezetimen jälkeen tai "
-    "{before} s ennen ensimmäistä kuolemaa, viimeisin näytepiste siihen "
-    "mennessä{interval}. T: sitelle menneet sisääntulon mukaan (suoraan = ei "
-    "risteystä aloituksen jälkeen), muut ensimmäinen risteys {arrow} "
-    "viimeinen paikka. CT: asetelma kuvan hetkellä sitejen mukaan, sitten "
-    "kierrot. Reitit ja utility {last} s asti; utility = omat savut, "
-    "molotovit ja poltot, paikka aina arvio."
+    "molotov tai poltto (syttynyt alle {fire} s ennen; jos räjähdys tuli "
+    "{airburst} s heitosta tai myöhemmin, se räjähti ilmassa eikä ole "
+    "mukana kuvassa eikä rivillä); reunan väri = heittäjän puoli. Kuvan "
+    "hetki: {picture} s freezetimen jälkeen tai {before} s ennen kierroksen "
+    "ensimmäistä kuolemaa (kumman tahansa joukkueen), viimeisin näytepiste "
+    "siihen mennessä. Näytepisteet {first}-{last} s{interval}; lohkossa "
+    "enintään {rounds} kierrosta. T: sitelle mennyt = oma pelaaja nähty "
+    "elossa sitellä jossain näytepisteessä tai kuollut sitellä missä "
+    "kohtaa kierrosta tahansa, sisääntulona viimeinen risteys ennen siteä "
+    "(suoraan = ei risteystä aloituksen jälkeen); viimeisen näytepisteen "
+    "jälkeen sitelle mennyt ja elossa pysynyt ei näy. Muut: ensimmäinen "
+    "risteys {arrow} viimeinen paikka. Kuolemat (kuoli) koko kierrokselta. "
+    "CT: sijainnit {picture} s näytepisteessä tai viimeisimmässä ennen sitä. "
+    "Utility: omat ({grenades}) {last} s asti; paikka on aina arvio."
 )
-LEGEND_INTERVAL_FI = " ({seconds} sekunnin välein)"
+LEGEND_INTERVAL_FI = " {seconds} sekunnin välein"
 LEGEND_UNDATED_FI = (
-    " Demot, joilla ei ole päivämäärää (ei otteluindeksissä), on järjestetty "
-    "demon nimen mukaan eikä päivämäärän."
+    " Demot ilman päivämäärää tulevat päivättyjen jälkeen demon tunnisteen "
+    "mukaan, eivät pelijärjestyksessä."
 )
 
 
 def image_problem(data: bytes) -> str | None:
     """Why a guide image cannot be drawn on, or ``None`` when it can: the
     stage asks before it hands the bytes in, so a broken file costs the map
-    its pictures and not the run (the lead's decision B9)."""
+    its pictures and not the run (the lead's decision B9). A decompression
+    bomb is refused as Pillow refuses it."""
     try:
         with Image.open(io.BytesIO(data)) as image:
             image.load()
-    except (OSError, UnidentifiedImageError, ValueError) as exc:
+    except (
+        OSError,
+        UnidentifiedImageError,
+        ValueError,
+        Image.DecompressionBombError,
+    ) as exc:
         return str(exc) or type(exc).__name__
     return None
 
@@ -158,8 +170,12 @@ def _place(place: RoutePlace) -> str:
     )
 
 
-def _seconds(value: float) -> str:
-    return seconds_label(round(value, 1))
+def _time(value: float) -> str:
+    """A moment to a tenth, as the long report writes seconds (its
+    ``_seconds``: ``12``, ``28,7``). Not ``_median_seconds``, which always
+    shows a decimal (``12,0``): the short report's moments are mostly whole
+    sample points."""
+    return _seconds(round(value, 1))
 
 
 def _death_seconds(short: ShortRound, rules: ShortReportRules) -> str:
@@ -174,8 +190,8 @@ def _death_seconds(short: ShortRound, rules: ShortReportRules) -> str:
         if (moment >= shown) == (moment >= death) and (
             moment <= shown - rules.before_death_seconds
         ) == (moment <= death - rules.before_death_seconds):
-            return seconds_label(shown)
-    return seconds_label(death)
+            return _seconds(shown)
+    return _seconds(death)
 
 
 def _t_line(short: ShortRound) -> list[str]:
@@ -185,7 +201,7 @@ def _t_line(short: ShortRound) -> list[str]:
             "; ".join(
                 SITE_FI.format(
                     site=site.site,
-                    seconds=_seconds(site.seconds),
+                    seconds=_time(site.seconds),
                     ways=", ".join(
                         f"{way.players} "
                         + (DIRECT_FI if way.way_in is None else _place(way.way_in))
@@ -196,14 +212,14 @@ def _t_line(short: ShortRound) -> list[str]:
                 for site in short.sites
             )
         )
-    elif short.last_sample_seconds is not None:
-        parts.append(NO_SITE_FI.format(seconds=_seconds(short.last_sample_seconds)))
+    else:
+        parts.append(NO_SITE_FI)
     groups = []
     for group in short.groups:
         chain = [_place(group.start)] if group.start else []
         if group.end:
             chain.append((ROUTE_DIED + " " if group.died else "") + _place(group.end))
-        groups.append(f"{group.players} " + f" {ARROW} ".join(chain))
+        groups.append(f"{group.players} " + f" {ROUTE_ARROW} ".join(chain))
     if short.players_without_route:
         groups.append(NO_ROUTE_FI.format(players=short.players_without_route))
     if groups:
@@ -212,33 +228,13 @@ def _t_line(short: ShortRound) -> list[str]:
 
 
 def _ct_line(short: ShortRound) -> list[str]:
-    if not short.setup or short.moment_seconds is None:
+    if not short.setup or short.setup_seconds is None:
         return []
-    spots: list[str] = []
-    for site in ("A", "B", None):
-        here = [
-            f"{spot.players} {_place(spot.place)}"
-            for spot in short.setup
-            if spot.site == site
-        ]
-        if here:
-            spots.append((f"{site} " if site else "") + ", ".join(here))
-    parts = [
-        SETUP_FI.format(
-            seconds=_seconds(short.moment_seconds), spots=" · ".join(spots)
-        )
-    ]
-    parts.extend(
-        ROTATION_FI.format(
-            players=rotation.players,
-            from_site=rotation.from_site,
-            to_site=rotation.to_site,
-            arrow=ARROW,
-            seconds=_seconds(rotation.seconds),
-        )
-        for rotation in short.rotations
+    spots = ", ".join(
+        f"{spot.players} " + (ROUTE_DIED + " " if spot.died else "") + _place(spot.place)
+        for spot in short.setup
     )
-    return parts
+    return [SETUP_FI.format(seconds=_time(short.setup_seconds), spots=spots)]
 
 
 def _line(short: ShortRound) -> str:
@@ -248,7 +244,9 @@ def _line(short: ShortRound) -> str:
     for use in short.utility:
         text = _place(use.place) + (f" ×{use.count}" if use.count > 1 else "")
         by_type.setdefault(use.grenade_type, []).append(text)
-    parts.extend(f"{_grenade(g)} " + ", ".join(t) for g, t in by_type.items())
+    parts.extend(
+        f"{html.escape(_grenade(g))} " + ", ".join(t) for g, t in by_type.items()
+    )
     return " · ".join(parts)
 
 
@@ -257,7 +255,7 @@ def _caption(short: ShortRound, rules: ShortReportRules) -> str:
     has a moment)."""
     moment = short.moment_seconds
     assert moment is not None
-    text = PICTURE_FI.format(seconds=_seconds(moment))
+    text = PICTURE_FI.format(seconds=_time(moment))
     if short.moment_after_asked:
         text += PICTURE_FIRST_SAMPLE_FI
     death = short.first_death_seconds
@@ -281,12 +279,14 @@ def _base_image(data: bytes) -> tuple[Image.Image, float]:
 
 
 def _projector(picture: MapPicture, scale: float):
-    def project(mark: ShortPosition) -> tuple[float, float] | None:
-        for floor in picture.floors:
-            if floor.holds(mark.z):
-                px, py = floor.fit.pixel(mark.x, mark.y)
-                return px * scale, py * scale
-        return None
+    """A position's pixel: on the floor its height is on. The floors cover
+    every height (:class:`~pappascout.domain.report.MapPicture`), so one
+    always holds it."""
+
+    def project(mark: ShortPosition) -> tuple[float, float]:
+        floor = next(f for f in picture.floors if f.holds(mark.z))
+        px, py = floor.fit.pixel(mark.x, mark.y)
+        return px * scale, py * scale
 
     return project
 
@@ -300,10 +300,7 @@ def _picture(
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     for grenade in short.grenades:
-        at = project(grenade)
-        if at is None:
-            continue
-        x, y = at
+        x, y = project(grenade)
         smoke = grenade.grenade_type == "smoke"
         r = SMOKE_RADIUS if smoke else FIRE_RADIUS
         draw.ellipse(
@@ -315,10 +312,7 @@ def _picture(
     image = Image.alpha_composite(image, overlay)
     draw = ImageDraw.Draw(image)
     for player in short.alive:
-        at = project(player)
-        if at is None:
-            continue
-        x, y = at
+        x, y = project(player)
         draw.ellipse(
             (x - DOT_RADIUS, y - DOT_RADIUS, x + DOT_RADIUS, y + DOT_RADIUS),
             fill=SIDE_COLOUR[player.side],
@@ -326,10 +320,7 @@ def _picture(
             width=2,
         )
     for death in short.deaths:
-        at = project(death)
-        if at is None:
-            continue
-        x, y = at
+        x, y = project(death)
         r = CROSS_RADIUS
         for width, colour in ((5, (0, 0, 0)), (3, SIDE_COLOUR[death.side])):
             draw.line((x - r, y - r, x + r, y + r), fill=colour, width=width)
@@ -341,13 +332,6 @@ def _picture(
 
 def _map_title(map_name: str) -> str:
     return map_name.removeprefix("de_").capitalize()
-
-
-def _demo_label(map_demo_id: str) -> str:
-    if len(map_demo_id) <= DEMO_LABEL_MAX:
-        return map_demo_id
-    half = (DEMO_LABEL_MAX - 1) // 2
-    return f"{map_demo_id[:half]}…{map_demo_id[-half:]}"
 
 
 _CSS = """
@@ -375,26 +359,26 @@ img{display:block;width:100%;max-width:480px;height:auto;border-radius:6px}
 
 
 def _round_meta(short: ShortRound, entry: PlayedMap | None) -> str:
-    """The round's header line: date (or the demo, undated), opponent,
-    round, outcome. The opponent is **stated** on the round's own row,
-    looked up by its demo -- never grouped or sorted by (Story 4.10,
-    ``tests/test_layering.py``)."""
-    if entry is not None and entry.played_on is not None:
-        when = entry.played_on.strftime("%d.%m.%Y")
-    elif entry is not None:
-        when = DEMO_FI.format(label=html.escape(_demo_label(short.map_demo_id)))
+    """The round's header line, written as the long report writes a map's
+    demo row (``view._played_map_line``): a match in the index gets its date
+    and its opponent, each written out as missing when it is
+    (``MATCH_DATE_MISSING``, ``OPPONENT_MISSING``); a demo outside the index
+    says so once (``MATCH_NOT_INDEXED``) and is named by its whole id, the
+    only thing that tells it apart. Then the round and its outcome. The
+    opponent is **stated** on the round's own row, looked up by its demo --
+    never grouped or sorted by (Story 4.10, ``tests/test_layering.py``)."""
+    if entry is None or not entry.indexed:
+        meta = [MATCH_NOT_INDEXED, html.escape(short.map_demo_id)]
     else:
-        when = MATCH_DATE_MISSING
-    meta = [
-        when,
-        *(
-            [f"{VERSUS_FI} {html.escape(entry.opponent)}"]
-            if entry is not None and entry.opponent
-            else []
-        ),
-        ROUND_FI.format(round_no=short.round_no),
-        OUTCOME_FI[short.won],
-    ]
+        meta = [
+            entry.played_on.strftime("%d.%m.%Y")
+            if entry.played_on is not None
+            else MATCH_DATE_MISSING,
+            f"{VERSUS_FI} {html.escape(entry.opponent)}"
+            if entry.opponent is not None
+            else OPPONENT_MISSING,
+        ]
+    meta += [ROUND_FI.format(round_no=short.round_no), OUTCOME_FI[short.won]]
     return " · ".join(meta)
 
 
@@ -421,6 +405,11 @@ def _round(
     return out
 
 
+def _blocks(rules: ShortReportRules) -> list[str]:
+    """The rules' round types in the long report's block order."""
+    return [t for t in ROUND_TYPE_ORDER if t in rules.round_types]
+
+
 def _map_section(
     map_report: MapReport, images: Mapping[str, bytes], rules: ShortReportRules
 ) -> list[str]:
@@ -439,7 +428,7 @@ def _map_section(
     for side in ("T", "CT"):
         out.append(f"<h3>{SIDE_FI[side]}</h3>")
         empty = []
-        for round_type in rules.round_types:
+        for round_type in _blocks(rules):
             block = [
                 r for r in rounds if r.side == side and r.round_type == round_type
             ]
@@ -466,13 +455,16 @@ def _legend(rules: ShortReportRules, undated: bool) -> str:
         airburst=_seconds(rules.fire_airburst_seconds),
         picture=_seconds(rules.picture_seconds),
         before=_seconds(rules.before_death_seconds),
+        first=_seconds(grid[0]) if grid else "?",
+        last=_seconds(grid[-1]) if grid else "?",
         interval=(
             LEGEND_INTERVAL_FI.format(seconds=_seconds(rules.sample_interval_seconds))
             if rules.sample_interval_seconds is not None
             else ""
         ),
-        arrow=ARROW,
-        last=_seconds(grid[-1]) if grid else "?",
+        rounds=rules.rounds_per_block,
+        arrow=ROUTE_ARROW,
+        grenades=", ".join(_grenade(g) for g in rules.grenades),
     )
     return text + (LEGEND_UNDATED_FI if undated else "")
 
@@ -515,4 +507,3 @@ def render_short_report(report: Report, images: Mapping[str, bytes]) -> str | No
         out.extend(_map_section(map_report, images, rules))
     out.append("</main></body></html>")
     return "\n".join(out) + "\n"
-
