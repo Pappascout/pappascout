@@ -281,6 +281,15 @@ def _functions_reading(tree: ast.AST, attribute: str) -> set[str]:
     return found
 
 
+def test_the_guard_runs_over_every_module() -> None:
+    """Story 5.1: the guard is parametrized over the whole tree, not over
+    the modules it already names -- which is how a new reader passed unseen."""
+    (mark,) = test_the_opponent_is_only_read_where_it_is_stated.pytestmark
+    assert list(mark.args[1]) == ALL_MODULES
+    assert set(OPPONENT_READERS) < set(ALL_MODULES)
+    assert "domain/short_report.py" in ALL_MODULES
+
+
 def test_the_reader_finder_sees_every_form() -> None:
     """The guard's own reach (Story 5.1's review): the attribute, the
     ``getattr`` string, and a read outside every function."""

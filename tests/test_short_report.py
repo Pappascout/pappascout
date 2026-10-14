@@ -14,6 +14,7 @@ import base64
 import hashlib
 import io
 import json
+import re
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -429,6 +430,16 @@ def test_the_opponent_makes_no_route_no_site_and_no_line_utility() -> None:
     assert len(s.alive) == 2 and len(s.grenades) == 1
 
 
+def test_the_opponent_is_not_in_the_ct_setup() -> None:
+    ticks = path("a", "CTSpawn", "Heaven", "Heaven", "Heaven", "Heaven",
+                 side="CT") + path("z", "TSpawn", "Ramp", "Ramp", "Ramp",
+                                   "Ramp", lineup=FOE)
+    (s,) = build([row("pistol", side="CT")], ticks,
+                 groups={DEMO: {"Heaven": "A", "Ramp": "B"}})
+    assert _line(s) == "asetelma 12 s: A 1 Heaven"
+    assert len(s.alive) == 2
+
+
 # -- Which rounds, in which order (decision 4 of 2026-10-06, his 3) ---------------
 
 
@@ -487,7 +498,7 @@ def test_the_round_header_dates_or_names_the_demo() -> None:
          " -- kuva on ensimmäisen kuoleman jälkeen"),
         # Rounded to one decimal, 6.02 would read as 6 -- a death at the
         # picture's moment with no "after" note. Two decimals keep it true.
-        ({"first_death_seconds": 6.02, "asked_seconds": 3.02,
+        ({"first_death_seconds": 6.0234, "asked_seconds": 3.0234,
           "moment_seconds": 6.0, "moment_after_asked": True},
          "Kuva 6 s, ensimmäinen näytepiste (ensimmäinen kuolema 6,02 s)"),
         ({"players_sampled": 9}, "Kuva 12 s · 9/10 pelaajaa näkyvissä"),
@@ -533,8 +544,10 @@ def test_the_picture_draws_each_side_on_its_floor_at_the_fits_scale() -> None:
         ShortPosition(side="T", x=10, y=10, z=50),
     ]))
     assert image.size == (480, 480)
-    assert _near(image.getpixel((144, 336)), SIDE_COLOUR["CT"])
-    assert _near(image.getpixel((336, 336)), SIDE_COLOUR["T"])
+    ct, t = image.getpixel((144, 336)), image.getpixel((336, 336))
+    # Blue for CT and red for T, read off the pixels and not the constant.
+    assert ct[2] > 180 and ct[0] < 120 and _near(ct, SIDE_COLOUR["CT"])
+    assert t[0] > 180 and t[2] < 120 and _near(t, SIDE_COLOUR["T"])
     assert _near(image.getpixel((240, 240)), (0, 0, 0))
 
 
@@ -645,7 +658,8 @@ def test_render_short_report_escapes_every_name_and_keeps_the_map_order(
     data["team"]["display_name"] = "<b>tiimi & co"
     data["team"]["slug"] = "b-tiimi-co"
     data["maps"].reverse()  # render keeps the order it is given
-    data["maps"][0]["map_name"] = "de_<x&y>"
+    # A name that sorts last, so a render that re-sorted would show it.
+    data["maps"][0]["map_name"] = "de_zz<x&y>"
     for entry in data["maps"][0]["played_maps"]:
         entry.update(indexed=True, played_on="2026-09-20", opponent="<o&p>")
     place = {"area": "a<b>", "flag": None, "alternates_with": None,
@@ -661,8 +675,12 @@ def test_render_short_report_escapes_every_name_and_keeps_the_map_order(
     assert "vs &lt;o&amp;p&gt;" in html and "a&lt;b&gt;" in html
     assert "<x&y>" not in html.lower()
     titles = [line for line in html.splitlines() if line.startswith("<li>")]
-    second = report.maps[1].map_name.removeprefix("de_").upper()
-    assert titles == ["<li>&lt;X&amp;Y&gt; 1</li>", f"<li>{second} 1</li>"]
+    second = report.maps[1].map_name.removeprefix("de_")
+    assert titles == [
+        "<li>ZZ&lt;X&amp;Y&gt; 1</li>", f"<li>{second.upper()} 1</li>"
+    ]
+    sections = re.findall(r"display:inline'>(.*?)</h2>", html)
+    assert sections == ["Zz&lt;x&amp;y&gt;", second.capitalize()]
 
 
 def test_a_report_without_a_short_report_writes_none() -> None:

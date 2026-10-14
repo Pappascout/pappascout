@@ -507,26 +507,42 @@ def _t_line(
 
     ways: dict[str, Counter[RoutePlace | None]] = {}
     died: Counter[str] = Counter()
+    first: dict[str, float] = {}
+    killed_on_site = {
+        str(d["victim_id"]) for d in round_deaths if d["victim_lineup_key"] in own
+    }
+    # The site players are the entries themselves -- so the lineup filter
+    # above is what keeps the opponent out of them, and a player killed on
+    # the site with no route still counts (*suoraan*).
+    for player, (moment, site) in entry.items():
+        tokens = paths.get(player, [])
+        seen = _from_first_junction(
+            [tok for tok in tokens if tok.fate == "seen"], spawns
+        )
+        before = [
+            tok
+            for tok in seen
+            if tok.seconds < moment and tok.label != site_label[site]
+        ]
+        # His decision 1: the way in only. The first junction is where he
+        # started, not a way in, so it alone leaves him *suoraan*.
+        way_in = _place(before[-1]) if len(before) >= 2 else None
+        ways.setdefault(site, Counter())[way_in] += 1
+        died[site] += (
+            tokens[-1].fate == "died" if tokens else player in killed_on_site
+        )
+        first[site] = min(first.get(site, moment), moment)
+
     groups: Counter[tuple[RoutePlace | None, RoutePlace | None, bool]] = Counter()
     without = 0
     for player, tokens in paths.items():
+        if player in entry:
+            continue
         seen = _from_first_junction(
             [tok for tok in tokens if tok.fate == "seen"], spawns
         )
         dead = bool(tokens) and tokens[-1].fate == "died"
-        if player in entry:
-            moment, site = entry[player]
-            before = [
-                tok
-                for tok in seen
-                if tok.seconds < moment and tok.label != site_label[site]
-            ]
-            # His decision 1: the way in only. The first junction is where
-            # he started, not a way in, so it alone leaves him *suoraan*.
-            way_in = _place(before[-1]) if len(before) >= 2 else None
-            ways.setdefault(site, Counter())[way_in] += 1
-            died[site] += dead
-        elif seen or dead:
+        if seen or dead:
             start = _place(seen[0]) if seen else None
             end = _place(tokens[-1] if dead else seen[-1])
             if end == start and not dead:
@@ -535,10 +551,6 @@ def _t_line(
         else:
             without += 1
 
-    first: dict[str, float] = {}
-    for player, (moment, site) in entry.items():
-        if player in paths:
-            first[site] = min(first.get(site, moment), moment)
     sites = [
         ShortSite(
             site=site,
