@@ -243,16 +243,66 @@ ALL_MODULES = sorted(
 )
 
 
+#: What a read outside every function reports as: a module-level lambda, a
+#: class body, a default argument's expression.
+MODULE_LEVEL = "<module>"
+
+
+def _reads(node: ast.AST, attribute: str) -> bool:
+    """``x.<attribute>``, or ``getattr(x, "<attribute>"...)`` -- the string
+    form a guard reading only attributes would miss (Story 5.1's review)."""
+    if isinstance(node, ast.Attribute) and node.attr == attribute:
+        return True
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"getattr", "hasattr"}
+        and len(node.args) >= 2
+        and isinstance(node.args[1], ast.Constant)
+        and node.args[1].value == attribute
+    )
+
+
 def _functions_reading(tree: ast.AST, attribute: str) -> set[str]:
-    """Every top-level function or method that reads ``x.<attribute>``."""
+    """Every function or method that reads ``<attribute>``, each enclosing
+    one named (a nested function reports under its outer one too), and
+    :data:`MODULE_LEVEL` for a read in no function at all."""
     found: set[str] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        for inner in ast.walk(node):
-            if isinstance(inner, ast.Attribute) and inner.attr == attribute:
-                found.add(node.name)
+
+    def visit(node: ast.AST, enclosing: tuple[str, ...]) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            enclosing = (*enclosing, node.name)
+        if _reads(node, attribute):
+            found.update(enclosing or (MODULE_LEVEL,))
+        for child in ast.iter_child_nodes(node):
+            visit(child, enclosing)
+
+    visit(tree, ())
     return found
+
+
+def test_the_reader_finder_sees_every_form() -> None:
+    """The guard's own reach (Story 5.1's review): the attribute, the
+    ``getattr`` string, and a read outside every function."""
+    source = "\n".join(
+        [
+            "f = lambda p: p.opponent",
+            "def g(p):",
+            "    return getattr(p, 'opponent', None)",
+            "def h(p):",
+            "    def inner():",
+            "        return p.opponent",
+            "    return inner",
+            "def k(p):",
+            "    return p.opponents",
+        ]
+    )
+    assert _functions_reading(ast.parse(source), "opponent") == {
+        MODULE_LEVEL,
+        "g",
+        "h",
+        "inner",
+    }
 
 
 @pytest.mark.parametrize("module", ALL_MODULES)

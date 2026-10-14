@@ -3111,6 +3111,12 @@ def _render_report(result: StageResult) -> str:
     # The short report (Story 5.1) is the second output when there is one.
     if len(result.outputs) > 1:
         lines.append(f"Short report written: {result.outputs[1]}")
+    # A guide image that could not be used costs its map the pictures, and
+    # the user is told which image, so the file can be fixed.
+    for problem in result.stats.get("guide_image_problems") or []:
+        lines.append(
+            f"Guide image not usable, its map has no pictures: {problem}"
+        )
 
     team = str(stats.get("team_key", result.unit))
     if not stats.get("team_name_known", False):

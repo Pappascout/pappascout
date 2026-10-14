@@ -3114,19 +3114,24 @@ def _route_place_label(
     other: str | None,
     other_flag: RouteFlag | None,
     flags: _Flags,
+    escape: Callable[[str | None], str] | None = None,
 ) -> str:
     """A place as a route row names it: the callout with its mark, and the
     second place of an alternation after :data:`ROUTE_RETURN`.
 
     One spelling for the pistol's steps and the route patterns
-    (Story 4.14), so the two cannot come to name one place two ways.
+    (Story 4.14), so the two cannot come to name one place two ways -- and
+    since Story 5.1 for the short report's places too, which pass ``escape``
+    because they are HTML and not Markdown (:func:`_route_place_text`).
     """
     if area is None:
         flags.unknown_area = True
-    place = _route_place_text(area, flag, flags)
+    place = _route_place_text(area, flag, flags, escape=escape)
     if other is not None:
         flags.route_return = True
-        place += f" {ROUTE_RETURN} " + _route_place_text(other, other_flag, flags)
+        place += f" {ROUTE_RETURN} " + _route_place_text(
+            other, other_flag, flags, escape=escape
+        )
     return place
 
 
@@ -3135,9 +3140,14 @@ def _route_place_text(
     flag: RouteFlag | None,
     flags: _Flags,
     extra: Sequence[str] = (),
+    escape: Callable[[str | None], str] | None = None,
 ) -> str:
     """One place with its mark, raising the mark's guide flag -- a route's
     step, and since Story 4.15 every place the report names.
+
+    ``escape`` writes the name for its medium: Markdown (:func:`_area`) by
+    default, and the short report's HTML since Story 5.1. The marks are the
+    same words in both.
 
     ``coarse`` and ``inferred`` together print as one bracket holding
     :data:`ROUTE_COARSE_MARK`'s word and :data:`ROUTE_INFERRED_MARK`'s, so
@@ -3160,7 +3170,7 @@ def _route_place_text(
         flags.route_no_callout = True
         marks.append(ROUTE_NO_CALLOUT_MARK.strip(" ()"))
     marks.extend(extra)
-    text = _area(area)
+    text = (escape or _area)(area)
     return f"{text} ({', '.join(marks)})" if marks else text
 
 

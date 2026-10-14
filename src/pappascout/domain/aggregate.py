@@ -232,6 +232,9 @@ __all__ = [
     "classify_thresholds",
     "CLASSIFY_THRESHOLD_KEYS",
     "build_report",
+    "demo_order_of",
+    "demo_site_groups",
+    "SHORT_REPORT_PARTS",
 ]
 
 #: The sample's three buckets. ``unknown`` is not an error state:
@@ -2221,6 +2224,13 @@ def routes_for(
     return routes
 
 
+def demo_order_of(played_maps: Sequence[PlayedMap]) -> dict[str, int]:
+    """``map_demo_id`` -> place, newest first: the order
+    :func:`played_maps_for` listed a map's demos in. The routes, the
+    patterns and the short report (Story 5.1) read the one order."""
+    return {entry.map_demo_id: place for place, entry in enumerate(played_maps)}
+
+
 def _demo_place(
     demo_order: Mapping[str, int], demo: str
 ) -> tuple[int, str]:
@@ -2365,6 +2375,18 @@ def _from_first_junction(
     return []
 
 
+def _spawn_labels(
+    callouts: MapCallouts | None, uncertain: frozenset[str]
+) -> frozenset[str | None]:
+    """The spawns' printed names, which :func:`_from_first_junction` strips
+    a path's head by: the route patterns' and the short report's (Story
+    5.1) one reading of them."""
+    return frozenset(
+        _route_place(area, callouts, uncertain).label
+        for area in sampling.SPAWN_AREAS
+    )
+
+
 def route_patterns_for(
     rows: Sequence[Mapping[str, Any]],
     ticks: Sequence[Mapping[str, Any]],
@@ -2440,11 +2462,7 @@ def route_patterns_for(
         The recurring paths, most rounds first, then most matches, then by
         the places' names and moved before stayed.
     """
-    uncertain = _uncertain_callouts(callouts)
-    spawns = frozenset(
-        _route_place(area, callouts, uncertain).label
-        for area in sampling.SPAWN_AREAS
-    )
+    spawns = _spawn_labels(callouts, _uncertain_callouts(callouts))
     _, paths_by_round = _round_paths(rows, ticks, deaths, lineup_keys, callouts)
     taken: dict[tuple[tuple[_PlaceKey, ...], bool], dict[RoundKey, int]] = {}
     newest_first = sorted(
@@ -3013,6 +3031,23 @@ def utility_counts_for(
 # -- Anomalies -------------------------------------------------------------------
 
 
+def demo_site_groups(
+    cloud: Sequence[sampling.CloudCell], thresholds: ThresholdSettings
+) -> dict[str, str] | None:
+    """One demo's site groups (:func:`~pappascout.domain.sampling
+    .site_groups`) under the calibrated thresholds: the stack rule's
+    reading, and since Story 5.1 the short report's CT setup's."""
+    return sampling.site_groups(
+        cloud,
+        margin=thresholds.stack_group_margin,
+        separation_min=thresholds.stack_site_separation_min,
+        floor_band_trim=thresholds.site_floor_band_trim,
+        floor_gap_ratio=thresholds.site_floor_gap_ratio,
+        floor_z_weight=thresholds.site_floor_z_weight,
+        bridge_void_share=thresholds.site_bridge_void_share,
+    )
+
+
 def anomalies_for(
     rows: Sequence[Mapping[str, Any]],
     ticks: Sequence[Mapping[str, Any]],
@@ -3165,15 +3200,7 @@ def anomalies_for(
                 "the demo out -- not that the demo has no cloud. A default "
                 "assumed in silence would silence the rule on that very demo."
             )
-        groups_by_demo[demo] = sampling.site_groups(
-            point_clouds[demo],
-            margin=thresholds.stack_group_margin,
-            separation_min=thresholds.stack_site_separation_min,
-            floor_band_trim=thresholds.site_floor_band_trim,
-            floor_gap_ratio=thresholds.site_floor_gap_ratio,
-            floor_z_weight=thresholds.site_floor_z_weight,
-            bridge_void_share=thresholds.site_bridge_void_share,
-        )
+        groups_by_demo[demo] = demo_site_groups(point_clouds[demo], thresholds)
 
     # (map, side) -> round type -> round rows. One split, from which both the
     # advance's denominator (the save types together) and crunch's and
@@ -3809,6 +3836,17 @@ def build_report(
 ) -> Report:
     """Build the whole report from finished tables.
 
+    **One of two builders** (Story 5.1). The short report's rounds and
+    picture are filled in afterwards by
+    :func:`~pappascout.domain.short_report.with_short_rounds`, which -- unlike
+    this function -- reads **both teams'** tables, because the picture draws
+    both. Its rule: the opponent's positions, deaths and grenades go into the
+    picture only; every line part reads the scouted team alone, through
+    three lineup filters (the route's sample points, the site entries and
+    deaths, and the line's grenades), each held by a test. This function is
+    still handed the scouted team's rows only, for the reason
+    ``area_orientation`` gives below.
+
     Args:
         classified: Every demo's ``CLASSIFIED`` rows as one frame. This is the
             only source for which rounds exist and what type they are.
@@ -4032,10 +4070,7 @@ def build_report(
                     # demo the map's own list puts first, and the two cannot
                     # come to disagree about which match is the newest
                     # (Story 4.11).
-                    {
-                        entry.map_demo_id: place
-                        for place, entry in enumerate(played_maps)
-                    },
+                    demo_order_of(played_maps),
                     map_callouts,
                     named,
                 ),
@@ -4267,3 +4302,25 @@ def _round_types_for(
             )
         )
     return reports
+
+
+#: The route engine's private parts that the short report (Story 5.1,
+#: :mod:`pappascout.domain.short_report`) builds on, named here as **one
+#: contract**: a change to any of them reaches a second report, and this is
+#: where that is said. ``tests/test_short_report.py`` holds the short
+#: report's imports from this module to exactly this list plus the public
+#: names, so a new private import fails there until it is named here.
+SHORT_REPORT_PARTS: tuple[str, ...] = (
+    "_demo_place",
+    "_from_first_junction",
+    "_grenades",
+    "_observed_area",
+    "_place_order",
+    "_position",
+    "_round_key",
+    "_round_paths",
+    "_route_place",
+    "_spawn_labels",
+    "_token_place",
+    "_uncertain_callouts",
+)

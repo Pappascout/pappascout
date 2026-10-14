@@ -13,6 +13,9 @@ The tree is fixed in the spine's convention table::
     classified/<team_key>/<map_demo_id>.parquet + .md + manifest
     aggregates/<team_key>/report.json
     reports/<team_key>/<YYYY-MM-DDTHHMM>-<team_slug>.md + same name .manifest.json
+                                    + same name .html (the short report, 5.1)
+    callouts/<guide image>.png                   the human's guide images, read
+                                                 by render (Story 5.1)
     import/                                      incoming folder
     logs/<host>/
     .lock

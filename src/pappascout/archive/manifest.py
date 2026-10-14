@@ -33,7 +33,8 @@ Stage            ``tool_versions``
 ``parse``        ``demoparser2``
 ``classify``     (empty -- pure domain computation)
 ``aggregate``    (empty)
-``render``       ``jinja2``, if the report template changes
+``render``       ``jinja2`` (the Markdown template) and
+                 ``pillow`` (the short report's pictures, Story 5.1)
 ===============  =============================================
 
 Versions are read from the installed packages with :func:`tool_versions`, not
@@ -115,10 +116,17 @@ class ManifestInput(BaseModel):
       synchronised folder is both slow and prone to false invalidations;
     * another stage's result -- that stage's :meth:`Manifest.fingerprint`;
     * a file with neither meta nor manifest -- a value the reading stage
-      computes, as above;
+      computes, as above. **The guide images ``render`` draws the short
+      report on are this shape** (Story 5.1, ``render.read_guide_images``):
+      the human's files in ``callouts/``, which no stage produced and no
+      manifest identifies, so the stage digests the very bytes it draws
+      from. That is not "hashing the input again" -- there is no earlier
+      value to repeat -- and it is the rule's own reading: the same bytes,
+      the same picture;
     * **an input whose identity is not available at all** -- ``render``
       records the aggregate with ``sha256=""`` when its manifest is missing
-      (``render._inputs``). That is the opposite policy to ``classify``'s,
+      (``render._inputs``), and since Story 5.1 a guide image that is
+      missing or cannot be drawn on. That is the opposite policy to ``classify``'s,
       which omits the input instead, and both are deliberate: ``render``
       never skips, so an empty value costs nothing and keeps the row
       traceable, whereas ``classify`` does skip, and an input recorded as

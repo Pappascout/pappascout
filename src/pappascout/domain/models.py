@@ -35,7 +35,7 @@ from itertools import combinations
 from math import floor, isfinite
 from pathlib import Path
 from collections.abc import Iterator, Mapping
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -57,6 +57,9 @@ from pappascout.constants import (
 from pappascout.errors import SettingsError
 
 __all__ = [
+    "fit_pixel",
+    "floor_band",
+    "z_inside",
     "ProjectSettings",
     "LeagueSettings",
     "ParseSettings",
@@ -1871,7 +1874,14 @@ class GuideFit(_Section):
 
     def pixel(self, x: float, y: float) -> tuple[float, float]:
         """A game position projected onto the guide image."""
-        return (self.sx * x + self.bx, -self.sy * y + self.by)
+        return fit_pixel(self, x, y)
+
+
+def fit_pixel(fit: Any, x: float, y: float) -> tuple[float, float]:
+    """The one projection of Story 4.16, for any fit carrying ``sx``,
+    ``sy``, ``bx`` and ``by``: the settings' :class:`GuideFit` and the
+    report's own copy of it (Story 5.1, ``domain.report.PictureFit``)."""
+    return (fit.sx * x + fit.bx, -fit.sy * y + fit.by)
 
 
 #: A half-cell of a guide grid as he names it: the column's letter, the
@@ -1885,7 +1895,17 @@ _HALF_CELL = re.compile(r"([A-Z])([1-9][0-9]*)([abcd])")
 ZBand = tuple[float, float]
 
 
-def _z_inside(band: ZBand | None, z: float) -> bool:
+def floor_band(zmin: float | None, zmax: float | None) -> ZBand:
+    """A floor's height range ``[zmin, zmax)`` as a :data:`ZBand`, a side
+    left open (an infinity) where there is no cut: a split's floor and,
+    since Story 5.1, the short report picture's."""
+    return (
+        -float("inf") if zmin is None else zmin,
+        float("inf") if zmax is None else zmax,
+    )
+
+
+def z_inside(band: ZBand | None, z: float) -> bool:
     return band is None or band[0] <= z < band[1]
 
 
@@ -2340,12 +2360,9 @@ class CellSplit(_Section):
         """The height range ``[zmin, zmax)`` of the floor the image draws
         (Story 4.24), as a :data:`ZBand` -- a side left open (an infinity)
         where the split has no cut there -- so the floor is tested with the
-        bands' own :func:`_z_inside` and :func:`_bands_meet`. Named apart
+        bands' own :func:`z_inside` and :func:`_bands_meet`. Named apart
         from :func:`math.floor`, which :meth:`part_at` also calls."""
-        return (
-            -float("inf") if self.zmin is None else self.zmin,
-            float("inf") if self.zmax is None else self.zmax,
-        )
+        return floor_band(self.zmin, self.zmax)
 
     def pixel(self, x: float, y: float) -> tuple[float, float]:
         """A game position projected onto the guide image (:attr:`fit`).
@@ -2404,7 +2421,7 @@ class CellSplit(_Section):
         area's rest or the nearest half-cell, as the split's form says."""
         if any(v is None or not isfinite(v) for v in (x, y, z)):
             return None
-        if not _z_inside(self.floor_band, z):  # type: ignore[arg-type]
+        if not z_inside(self.floor_band, z):  # type: ignore[arg-type]
             return None
         px, py = self.pixel(x, y)
         for part in self.parts:
@@ -2416,7 +2433,7 @@ class CellSplit(_Section):
                 rect[0] <= px < rect[2]
                 and rect[1] <= py < rect[3]
                 and (stands or band is None)
-                and _z_inside(band, z)  # type: ignore[arg-type]
+                and z_inside(band, z)  # type: ignore[arg-type]
             ):
                 return part
         if self._rest_is_area:

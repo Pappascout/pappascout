@@ -309,11 +309,13 @@ TRANSLATED_TRANCHES: tuple[Tranche, ...] = (
     ),
     Tranche(
         story="T14",
-        # The whole ``render`` package, both modules. The report vocabulary and
-        # the rendered text stay Finnish permanently (AD-11); they are code
-        # strings, which this guard never reads. What it does read are the
-        # docstrings that *quote* that output, and those are exempted below.
-        sources=(("src/pappascout/render", 2),),
+        # The whole ``render`` package: two modules then, three since Story
+        # 5.1 added ``short.py`` (written in English, so already inside the
+        # ratchet's promise). The report vocabulary and the rendered text stay
+        # Finnish permanently (AD-11); they are code strings, which this guard
+        # never reads. What it does read are the docstrings that *quote* that
+        # output, and those are exempted below.
+        sources=(("src/pappascout/render", 3),),
         tests=("tests/test_render.py",),
     ),
     Tranche(
@@ -348,6 +350,15 @@ TRANSLATED_TRANCHES: tuple[Tranche, ...] = (
             "tests/test_stage_pipeline.py",
             "tests/test_cli_scout.py",
         ),
+    ),
+    Tranche(
+        story="5.1",
+        # **Not a translation either**, for 4.1's reason: the short report's
+        # domain module and its tests were written in English, and a file
+        # listed nowhere is outside the ratchet whatever language it began
+        # in. ``render/short.py`` is inside the ``render`` entry above.
+        sources=(("src/pappascout/domain/short_report.py", 1),),
+        tests=("tests/test_short_report.py",),
     ),
 )
 

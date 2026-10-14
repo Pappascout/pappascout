@@ -130,6 +130,7 @@ from pappascout.domain.aggregate import (
     SLUG_FALLBACK,
     MatchFact,
     build_report,
+    demo_site_groups,
     lineups_of_same_team,
     match_of,
     roster_entries,
@@ -900,6 +901,12 @@ def _aggregate(
         events=pl.concat(event_frames).to_dicts(),
         deaths=pl.concat(death_frames).to_dicts(),
         callouts=callouts,
+        # The CT setup's site groups: the stack rule's own reading of each
+        # demo's point cloud, under the same thresholds.
+        site_groups={
+            demo: demo_site_groups(cloud, thresholds)
+            for demo, cloud in point_clouds.items()
+        },
     )
 
 

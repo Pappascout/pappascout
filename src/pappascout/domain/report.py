@@ -174,7 +174,7 @@ from pappascout.constants import (
     Side,
     SiteGroup,
 )
-from pappascout.domain.models import GuideFit
+from pappascout.domain.models import fit_pixel, floor_band, z_inside
 from pappascout.domain.selection import match_of
 from pappascout.errors import AggregateError
 
@@ -222,8 +222,12 @@ __all__ = [
     "ShortWay",
     "ShortSite",
     "ShortGroup",
+    "ShortSpot",
+    "ShortRotation",
     "ShortUtility",
     "ShortRound",
+    "ShortReportRules",
+    "PictureFit",
     "PictureFloor",
     "MapPicture",
     "MapReport",
@@ -531,13 +535,16 @@ __all__ = [
 #: the story, reaching a model from before it, is refused by that model's
 #: :meth:`PlaceName._check_the_parts` with its *"... flagged None and not
 #: coarse"* message -- loudly, and never misread.
-#: **22.0.0 (Story 5.1): every map carries the short report's rounds and
-#: picture** (:attr:`MapReport.short_rounds`, :attr:`MapReport.picture`).
-#: Meaning-only, and it has to be raised all the same: the two fields take
-#: a default (``[]``, ``None``) so that a model built by hand without the
-#: short report still builds, and a 21.0.0 file would therefore validate and
-#: read as maps with no short rounds and no picture -- which ``render``
-#: would print as a short report with nothing in it. The gate refuses it.
+#: **22.0.0 (Story 5.1): the short report -- new fields with a default, the
+#: 7.0.0 case.** :attr:`Report.short_report`, :attr:`MapReport.short_rounds`
+#: and :attr:`MapReport.picture` default to ``None``, so a 21.0.0 file would
+#: validate. As with 7.0.0's anomalies, that is the reason to raise it and
+#: not a reason to skip it: an old file would read as a report whose short
+#: report was not built, which is a statement about the run and not about
+#: the file's age. The default is safe on its own terms -- ``None`` is "not
+#: computed", ``[]`` is "computed, none", and
+#: :meth:`Report._check_the_short_report_is_whole` keeps the two apart --
+#: and the gate refuses the old file before that reading can happen.
 REPORT_SCHEMA_VERSION = "22.0.0"
 
 #: What the newest version changed, in one sentence, for the message a stage
@@ -3051,8 +3058,8 @@ def _statistic_places(sides: Sequence["SideReport"]) -> set[str]:
 
 
 class ShortPosition(_Node):
-    """A position on the map: a player, a death or a grenade's burst, with
-    the side whose colour it is drawn in."""
+    """A position on the map -- a player, a death or a grenade -- with the
+    side whose colour it is drawn in."""
 
     side: Side
     x: float
@@ -3068,9 +3075,9 @@ class ShortPosition(_Node):
 
 
 class ShortDeath(ShortPosition):
-    """A death at or before the picture's moment, **at the death event's own
-    position** -- the victim's, from the kill -- and never a sample point's:
-    a player can move for up to three seconds between two samples
+    """A death at or before the picture's moment, **at the kill's own
+    position** -- the victim's, from the deaths table -- and never a sample
+    point's: a player can move for up to three seconds between two samples
     (the product owner, 2026-10-14)."""
 
     seconds: float = Field(ge=0)
@@ -3087,26 +3094,34 @@ class ShortGrenade(ShortPosition):
 
 
 class ShortWay(_Node):
-    """Players who reached a site by one way in (Story 5.1, his decision 1):
-    the last junction they were seen at before the site, or ``None`` when
-    none was seen after their first junction (*suoraan*)."""
+    """Players who reached a site by one way in (his decision 1 of
+    2026-10-14): the last junction they were seen at before the site, or
+    ``None`` when none was seen after their first junction (*suoraan*)."""
 
     way_in: RoutePlace | None
     players: int = Field(ge=1)
 
 
 class ShortSite(_Node):
-    """A bombsite the team's players stood on: when the first stood there,
-    and by which ways in."""
+    """A bombsite the team reached -- a player sampled alive on it, or killed
+    on it -- when the first did, by which ways in, and how many of those
+    players died by the round's last sample point."""
 
     site: SiteGroup
     seconds: float = Field(ge=0)
     ways: list[ShortWay] = Field(min_length=1)
+    died: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _check_the_dead_are_the_sites_players(self) -> ShortSite:
+        if self.died > sum(way.players for way in self.ways):
+            raise ValueError("more of a site's players died than reached it")
+        return self
 
 
 class ShortGroup(_Node):
-    """Players who did not stand on a site: their first junction and the
-    last place they were seen alive, or where they died."""
+    """Players who reached no site: their first junction and the last place
+    they were seen alive, or where they died."""
 
     players: int = Field(ge=1)
     start: RoutePlace | None
@@ -3117,6 +3132,34 @@ class ShortGroup(_Node):
     def _check_a_group_says_something(self) -> ShortGroup:
         if self.start is None and self.end is None:
             raise ValueError("a group names at least one place")
+        return self
+
+
+class ShortSpot(_Node):
+    """A CT setup's place at the picture's moment (the lead's decision A1
+    of 2026-10-14): the place by his callout, and the site group its game
+    area belongs to in that demo (:func:`~pappascout.domain.sampling
+    .site_groups`), or ``None`` where the area belongs to neither."""
+
+    site: SiteGroup | None
+    place: RoutePlace
+    players: int = Field(ge=1)
+
+
+class ShortRotation(_Node):
+    """CT players seen in one site's group at the picture's moment and in
+    the other's later, by the round's last sample point; ``seconds`` is the
+    first sample point one of them was seen there."""
+
+    from_site: SiteGroup
+    to_site: SiteGroup
+    players: int = Field(ge=1)
+    seconds: float = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _check_it_moves(self) -> ShortRotation:
+        if self.from_site == self.to_site:
+            raise ValueError("a rotation goes from one site to the other")
         return self
 
 
@@ -3131,10 +3174,24 @@ class ShortUtility(_Node):
 class ShortRound(_Node):
     """One round of the short report: the line's parts and the picture.
 
-    **The moment's rule is checked here** (his decision 2): the picture is
-    at the latest sample point at or before the asked moment, and only when
-    none exists at the first one after it, which is then flagged; no death
-    and no grenade after the moment is drawn.
+    The T side's line is :attr:`sites`, :attr:`groups` and
+    :attr:`players_without_route`; the CT side's is :attr:`setup` and
+    :attr:`rotations`. Both carry :attr:`utility`.
+
+    ``players_without_route`` counts the scouted team's players with no
+    junction path to print who neither reached a site nor died: never
+    sampled alive anywhere but a spawn, or seen only at transit places the
+    route does not keep (``callouts.toml``'s ``kept``).
+
+    ``players_sampled`` is how many players of both teams the picture's
+    sample point holds a row for, alive or dead, and ``players_in_round``
+    how many any time sample point of the round holds; the caption says so
+    when the first is short.
+
+    **The moment's rule is checked here** (his decision 2 of 2026-10-06):
+    the picture is at the latest sample point at or before the asked moment,
+    and only when none exists at the first one after it, which is then
+    flagged; no death and no grenade after the moment is drawn.
     """
 
     map_demo_id: str
@@ -3145,12 +3202,16 @@ class ShortRound(_Node):
     sites: list[ShortSite]
     groups: list[ShortGroup]
     players_without_route: int = Field(ge=0)
+    setup: list[ShortSpot]
+    rotations: list[ShortRotation]
     last_sample_seconds: float | None
     utility: list[ShortUtility]
     first_death_seconds: float | None
     asked_seconds: float
     moment_seconds: float | None
     moment_after_asked: bool
+    players_sampled: int = Field(ge=0)
+    players_in_round: int = Field(ge=0)
     alive: list[ShortPosition]
     deaths: list[ShortDeath]
     grenades: list[ShortGrenade]
@@ -3158,8 +3219,17 @@ class ShortRound(_Node):
     @model_validator(mode="after")
     def _check_the_moment(self) -> ShortRound:
         moment = self.moment_seconds
+        if self.players_sampled > self.players_in_round:
+            raise ValueError("a sample point holds more players than the round")
         if moment is None:
-            if self.alive or self.deaths or self.grenades or self.moment_after_asked:
+            if (
+                self.alive
+                or self.deaths
+                or self.grenades
+                or self.setup
+                or self.moment_after_asked
+                or self.players_sampled
+            ):
                 raise ValueError("a round with no moment has no picture")
             return self
         if self.moment_after_asked != (moment > self.asked_seconds):
@@ -3177,25 +3247,83 @@ class ShortRound(_Node):
         return self
 
 
+class ShortReportRules(_Node):
+    """The rules the short report was built by, as AD-10's ``thresholds_used``
+    records the long report's: ``render`` reads its legend and captions from
+    here and not from the domain's constants, so a report states the rules
+    it was made with.
+
+    ``sample_seconds`` is the grid the sample points were observed at
+    (``[parse].snapshot_seconds`` as the demos were parsed); the interval is
+    its one step when the grid is even, and ``None`` when it is not.
+    """
+
+    round_types: list[RoundType] = Field(min_length=1)
+    rounds_per_block: int = Field(ge=1)
+    picture_seconds: float = Field(gt=0)
+    before_death_seconds: float = Field(ge=0)
+    fire_burn_seconds: float = Field(gt=0)
+    fire_airburst_seconds: float = Field(gt=0)
+    sample_seconds: list[float]
+    sample_interval_seconds: float | None
+
+
+class PictureFit(_Node):
+    """The report's own copy of a guide image's fit (Story 4.16): the
+    settings' :class:`~pappascout.domain.models.GuideFit` is a settings
+    type, and ``report.json``'s contract does not lean on one."""
+
+    sx: float
+    sy: float
+    bx: float
+    by: float
+
+    def pixel(self, x: float, y: float) -> tuple[float, float]:
+        return fit_pixel(self, x, y)
+
+
 class PictureFloor(_Node):
     """One floor of a map's guide image: its fit and its height range
     ``[zmin, zmax)`` (``callouts.toml``'s splits, Story 4.24)."""
 
-    fit: GuideFit
+    fit: PictureFit
     zmin: float | None
     zmax: float | None
 
+    @property
+    def floor_band(self) -> tuple[float, float]:
+        return floor_band(self.zmin, self.zmax)
+
     def holds(self, z: float) -> bool:
-        return (self.zmin is None or self.zmin <= z) and (
-            self.zmax is None or z < self.zmax
-        )
+        return z_inside(self.floor_band, z)
 
 
 class MapPicture(_Node):
-    """The guide image the short report draws a map's rounds on."""
+    """The guide image the short report draws a map's rounds on.
+
+    **The floors cover every height once**, lowest first: no gap a position
+    could fall into undrawn, and no overlap that would give one position two
+    places on the image.
+    """
 
     image: str = Field(min_length=1)
     floors: list[PictureFloor] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _check_the_floors_tile_the_heights(self) -> MapPicture:
+        bands = [floor.floor_band for floor in self.floors]
+        if bands[0][0] != -float("inf") or bands[-1][1] != float("inf"):
+            raise ValueError(
+                "a map's picture floors leave the lowest or the highest "
+                f"heights undrawn: {bands}"
+            )
+        for low, high in zip(bands, bands[1:]):
+            if low[1] != high[0]:
+                raise ValueError(
+                    f"a map's picture floors {low} and {high} overlap or "
+                    "leave a gap"
+                )
+        return self
 
 
 class MapReport(_Node):
@@ -3240,13 +3368,12 @@ class MapReport(_Node):
     #: and a part shares one flag with any area of its name.
     places: list[PlaceName]
     #: The short report's rounds (Story 5.1, schema 22.0.0): per side and
-    #: per short-report buy type, the latest rounds, newest first. **A
-    #: default of ``[]`` and not a required field**: a model built without
-    #: them is a model that does not carry the short report, and ``render``
-    #: then writes none (it does not write one saying the map had no
-    #: rounds). A 21.0.0 file is refused by the version gate, so an old
-    #: file's absence is never read as this.
-    short_rounds: list[ShortRound] = Field(default_factory=list)
+    #: per :attr:`ShortReportRules.round_types` type, the latest rounds,
+    #: newest first. **``None`` is "not computed" and ``[]`` is "computed,
+    #: and the map has no such round"** -- the two are kept apart rather than
+    #: defaulted into one, and :attr:`Report.short_report` says which
+    #: (:meth:`Report._check_the_short_report_is_whole`).
+    short_rounds: list[ShortRound] | None = None
     #: The guide image the short rounds are drawn on, or ``None`` for a map
     #: ``callouts.toml`` draws on no image (``de_mirage``, ``de_cache``).
     picture: MapPicture | None = None
@@ -4432,6 +4559,24 @@ class Report(_Node):
     #: anomalies" does not differ from the rules not having been run.
     anomaly_scan: AnomalyScan
     maps: list[MapReport] = Field(default_factory=list)
+    #: The rules the short report was built by (Story 5.1), or ``None`` when
+    #: it was not built -- then no map carries short rounds or a picture.
+    short_report: ShortReportRules | None = None
+
+    @model_validator(mode="after")
+    def _check_the_short_report_is_whole(self) -> Report:
+        """Built for every map or for none: a map with ``None`` beside one
+        with rounds would read as a map that has no short report."""
+        built = self.short_report is not None
+        for map_report in self.maps:
+            if (map_report.short_rounds is not None) != built or (
+                not built and map_report.picture is not None
+            ):
+                raise ValueError(
+                    f"map {map_report.map_name}'s short report does not "
+                    f"agree with the report's (built: {built})"
+                )
+        return self
 
     @model_validator(mode="after")
     def _check_rounds(self) -> Report:

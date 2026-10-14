@@ -1,11 +1,22 @@
-"""``render`` -- the pipeline's last stage: ``report.json`` into Markdown.
+"""``render`` -- the pipeline's last stage: ``report.json`` into the reports.
 
-The stage reads **one file** (``aggregates/<team_key>/report.json``) and
-writes **one file** (``reports/<team_key>/<timestamp>-<slug>.md``). It does not
-read the demo, the tables or the classification, and it computes nothing:
-every number that appears in the report is already there in ``report.json``.
-If the report needs a number that is not there, the fix is made in the
-``aggregate`` stage (Story 2.3) -- not here.
+The stage reads ``aggregates/<team_key>/report.json`` and, since Story 5.1,
+the guide images the short report's maps are drawn on (the archive's
+``callouts/``, :func:`read_guide_images`). It writes the Markdown report
+(``reports/<team_key>/<timestamp>-<slug>.md``) and, when ``report.json``
+carries the short report, the short report beside it under the same name
+(``<timestamp>-<slug>.html``). It does not read the demo, the tables or the
+classification, and it computes nothing: every number that appears in either
+report is already there in ``report.json``. If a report needs a number that
+is not there, the fix is made in the ``aggregate`` stage (Story 2.3) -- not
+here.
+
+**An unreadable guide image never stops the run.** A missing, empty,
+truncated or locked image costs its map the pictures, which the short report
+says once under the map; the manifest records the image with an empty digest
+(the missing-input form, :class:`~pappascout.archive.manifest
+.ManifestInput`), and the command names it (``StageResult.stats``'s
+``guide_image_problems``).
 
 A new file on every run, never an overwrite
 -------------------------------------------
@@ -102,7 +113,7 @@ from pappascout.domain.report import (
 )
 from pappascout.errors import PappascoutError
 from pappascout.render import render_report, round_list_demo_ids, template_digest
-from pappascout.render.short import render_short_report
+from pappascout.render.short import image_problem, render_short_report
 from pappascout.stages import StageResult
 
 __all__ = [
@@ -198,17 +209,30 @@ def run(
     # Written only when the report carries short rounds: a report built
     # without them has no short report to give, and an empty one would read
     # as a team that played no rounds.
-    images = read_guide_images(archive, report)
+    images, image_inputs, problems = read_guide_images(archive, report)
     short = render_short_report(report, images)
     outputs = [markdown_rel]
     if short is not None:
         html_rel = report_html(team_key, name)
+        html_path = archive.resolve(html_rel)
+        # Never an overwrite, as the Markdown: the name is reserved first.
+        # ``reserve_path`` skipped every ordinal whose .html exists, so only
+        # a file landing between the two would meet this.
         try:
-            atomic_write_text(archive.resolve(html_rel), short)
-        except OSError as exc:
+            os.close(os.open(html_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            atomic_write_text(html_path, short)
+        except FileExistsError as exc:
             raise PappascoutError(
-                f"The short report could not be written to "
-                f"{archive.resolve(html_rel)}: {exc}\n"
+                f"The short report {html_path} already exists, and an old "
+                f"report is never overwritten. The Markdown report was written "
+                f"to {path}; run the command again for a new name."
+            ) from exc
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                if html_path.stat().st_size == 0:
+                    html_path.unlink()
+            raise PappascoutError(
+                f"The short report could not be written to {html_path}: {exc}\n"
                 f"The Markdown report was written to {path}. Check the disk "
                 "space and that no sync client is holding the file open, then "
                 "run the command again."
@@ -222,11 +246,7 @@ def run(
         params_hash=_params_hash(settings),
         inputs=[
             *_inputs(archive, team_key),
-            *(
-                _image_input(image, data)
-                for image, data in sorted(images.items())
-                if short is not None
-            ),
+            *(image_inputs if short is not None else []),
         ],
         tool_versions=_tools(),
         status="ok",
@@ -241,7 +261,7 @@ def run(
         outputs=tuple(outputs),
         manifest_path=manifest_rel,
         duration_s=time.perf_counter() - started,
-        stats=_stats(report, markdown),
+        stats={**_stats(report, markdown), "guide_image_problems": problems},
     )
 
 
@@ -512,6 +532,10 @@ def reserve_path(
     for ordinal in range(1, MAX_REPORTS_PER_MINUTE + 1):
         name = report_name(stamp, slug, ordinal)
         path = archive.report_markdown(team_key, name)
+        # The short report shares the name (Story 5.1): an ordinal whose
+        # .html is taken is taken too, so neither file is ever overwritten.
+        if archive.resolve(report_html(team_key, name)).exists():
+            continue
         try:
             handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
@@ -588,29 +612,52 @@ def _params_hash(settings: ReportSettings) -> str:
     )
 
 
-def read_guide_images(archive: ArchivePaths, report: Report) -> dict[str, bytes]:
-    """The guide images the report's maps are drawn on, by name (Story 5.1).
+def read_guide_images(
+    archive: ArchivePaths, report: Report
+) -> tuple[dict[str, bytes], list[ManifestInput], list[str]]:
+    """The guide images the short report's maps are drawn on (Story 5.1).
 
-    Read here so that ``render`` opens no file. An image the archive does not
-    hold is left out, and the short report says so under each of that map's
-    rounds rather than the run failing -- the Markdown report needs none.
+    Read here so that ``render`` opens no file. Returns the images that can
+    be drawn on, by name; one manifest input per image named; and a line per
+    image that could not be used, for the command to print.
+
+    **The digest is computed here, and that is not the manifest's "never
+    hashed again" rule broken** (:class:`~pappascout.archive.manifest
+    .ManifestInput`): no earlier stage produced these files or recorded an
+    identity for them -- they are the human's material in ``callouts/`` --
+    so the bytes the picture is drawn from are the only identity there is,
+    and hashing exactly those bytes is the rule's "the same value means the
+    same input". An image that is missing or cannot be used is recorded with
+    an empty digest, the manifest's form for a missing input.
     """
     images: dict[str, bytes] = {}
-    for map_report in report.maps:
-        if map_report.picture is None or not map_report.short_rounds:
-            continue
-        path = archive.resolve(guide_image(map_report.picture.image))
-        if path.is_file():
-            images[map_report.picture.image] = path.read_bytes()
-    return images
-
-
-def _image_input(image: str, data: bytes) -> ManifestInput:
-    """A guide image as an input: its bytes' digest is its identity, because
-    the picture is drawn from exactly those bytes."""
-    return ManifestInput(
-        result_id=str(guide_image(image)), sha256=hashlib.sha256(data).hexdigest()
+    inputs: list[ManifestInput] = []
+    problems: list[str] = []
+    names = sorted(
+        {
+            m.picture.image
+            for m in report.maps
+            if m.picture is not None and m.short_rounds
+        }
     )
+    for name in names:
+        rel = guide_image(name)
+        try:
+            data = archive.resolve(rel).read_bytes()
+        except OSError as exc:
+            problems.append(f"{rel}: {exc.strerror or exc}")
+            inputs.append(ManifestInput(result_id=str(rel), sha256=""))
+            continue
+        problem = image_problem(data)
+        if problem is not None:
+            problems.append(f"{rel}: {problem}")
+            inputs.append(ManifestInput(result_id=str(rel), sha256=""))
+            continue
+        images[name] = data
+        inputs.append(
+            ManifestInput(result_id=str(rel), sha256=hashlib.sha256(data).hexdigest())
+        )
+    return images, inputs, problems
 
 
 # -- The numbers for the output --------------------------------------------------

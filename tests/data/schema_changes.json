@@ -5,7 +5,7 @@
   "meaning_only": {
     "20.0.0": "Story 4.19: RoundTypeReport.route_patterns was already required on every round type and empty on the pistol by rule; 20.0.0 fills it there. A 19.0.0 file's pistol [] would validate and be read as 'no path recurred across the map's pistol rounds', an observation nobody made.",
     "21.0.0": "Story 4.22: the same for the default block. RoundTypeReport.route_patterns was empty on the default by rule; 21.0.0 fills it there. A 20.0.0 file's default [] would validate and be read as 'no path recurred across the map's default rounds', an observation nobody made.",
-    "22.0.0": "Story 5.1: MapReport.short_rounds and MapReport.picture are new and take a default ([] and null) so that a model built by hand without the short report still builds. A 21.0.0 file would validate and be read as maps with no short rounds and no picture, a short report with nothing in it."
+    "22.0.0": "Story 5.1: not meaning-only but new fields with a default, the 7.0.0 case (Story 2.5): Report.short_report, MapReport.short_rounds and MapReport.picture default to null, so a 21.0.0 file would validate and read as a report whose short report was not built. None is not computed, [] is computed and none."
   },
   "versions": {
     "13.0.0": [
