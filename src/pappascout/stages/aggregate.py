@@ -900,6 +900,9 @@ def _aggregate(
         ticks=pl.concat(tick_frames).to_dicts(),
         events=pl.concat(event_frames).to_dicts(),
         deaths=pl.concat(death_frames).to_dicts(),
+        # The scouted team's rows: only the round's win reason is read, and
+        # it is the round's, the same on both teams' rows.
+        rounds=rounds.to_dicts(),
         callouts=callouts,
     )
 

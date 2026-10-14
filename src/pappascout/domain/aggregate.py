@@ -2029,12 +2029,21 @@ def _junction_path(
     if moments:
         final = moments[-1]
         if death is not None and death[1] <= final:
-            place = _route_place(death[0], callouts, uncertain, death[2])
-            tokens.append(_Token("died", place.label, place.flag, death[1]))
+            tokens.append(_death_step(death, callouts, uncertain))
         elif last_seen is None or last_seen < final:
             lost = next(m for m in moments if last_seen is None or m > last_seen)
             tokens.append(_Token("gone", None, None, lost))
     return tokens, last_seen
+
+
+def _death_step(
+    death: _Death, callouts: MapCallouts | None, uncertain: frozenset[str]
+) -> _Token:
+    """A death as a path's step: the kill's place, named by the victim's
+    position (Story 4.17), at the death's moment. The one naming of a death
+    for the routes and the short report (Story 5.1)."""
+    place = _route_place(death[0], callouts, uncertain, death[2])
+    return _Token("died", place.label, place.flag, death[1])
 
 
 def _route_tree(
@@ -4301,6 +4310,7 @@ def _round_types_for(
 #: report's imports from this module to exactly this list plus the public
 #: names, so a new private import fails there until it is named here.
 SHORT_REPORT_PARTS: tuple[str, ...] = (
+    "_death_step",
     "_demo_place",
     "_from_first_junction",
     "_grenades",
@@ -4310,6 +4320,7 @@ SHORT_REPORT_PARTS: tuple[str, ...] = (
     "_position",
     "_round_key",
     "_round_paths",
+    "_route_deaths",
     "_route_place",
     "_sample_seconds",
     "_spawn_labels",

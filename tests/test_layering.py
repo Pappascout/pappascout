@@ -217,13 +217,16 @@ def test_domain_does_no_file_io_except_settings_loading() -> None:
 #: Two readers the guard found when it was widened to every module (Story
 #: 5.1); both were there before it and neither groups:
 #:
-#: ``_check_the_index_is_the_source`` (``domain/report.py``)
+#: ``PlayedMap._check_the_index_is_the_source`` (``domain/report.py``)
 #:     refuses a demo outside the match index that carries an opponent. It
 #:     reads the presence and never the value, as ``build_view`` does.
-#: ``_empty_is_not_a_name`` (``domain/report.py``, found when the finder
-#:     learned the string forms in Story 5.1's second round)
+#: ``PlayedMap._empty_is_not_a_name`` (``domain/report.py``, found when the
+#:     finder learned the string forms in Story 5.1's second round)
 #:     is ``PlayedMap``'s ``@field_validator("opponent")``: it turns a blank
-#:     name into ``None``. It reads the value only to normalise it.
+#:     name into ``None``. It reads the value only to normalise it. **Named
+#:     with its class**, because ``RosterEntry`` has a method of the same
+#:     name that does not read the opponent: a bare name would let a reader
+#:     there pass as this one.
 #: ``match_index_input`` (``stages/aggregate.py``)
 #:     copies it into the manifest's digest of the match index, so a renamed
 #:     opponent re-runs the aggregate. A move into an identity, not a
@@ -233,13 +236,15 @@ def test_domain_does_no_file_io_except_settings_loading() -> None:
 #: somebody names it here and says which of the two things it does. **Every
 #: module under ``src/`` is checked** (Story 5.1): until then only the modules
 #: listed here were, so a new module reading the opponent passed unseen.
+#: Readers are named by their qualified name (``Class.method``, ``outer.inner``)
+#: since Story 5.1's third review round.
 OPPONENT_READERS: dict[str, set[str]] = {
     "render/view.py": {"_played_map_line", "build_view", "_route_heading"},
     "render/short.py": {"_round_meta"},
     "domain/aggregate.py": {"played_maps_for"},
     "domain/report.py": {
-        "_check_the_index_is_the_source",
-        "_empty_is_not_a_name",
+        "PlayedMap._check_the_index_is_the_source",
+        "PlayedMap._empty_is_not_a_name",
     },
     "stages/aggregate.py": {"match_index_input"},
 }
@@ -250,46 +255,72 @@ ALL_MODULES = sorted(
 )
 
 
-#: What a read outside every function reports as: a module-level lambda, a
-#: class body, a default argument's expression.
+#: What a read outside every function and class reports as: a module-level
+#: statement or lambda.
 MODULE_LEVEL = "<module>"
 
 
+def _names(node: ast.AST | None, attribute: str) -> bool:
+    """The string ``<attribute>`` itself, or inside a list, a set, a tuple
+    or a dict's keys, at any depth."""
+    if isinstance(node, ast.Constant):
+        return node.value == attribute
+    if isinstance(node, ast.List | ast.Set | ast.Tuple):
+        return any(_names(item, attribute) for item in node.elts)
+    if isinstance(node, ast.Dict):
+        return any(_names(key, attribute) for key in node.keys)
+    return False
+
+
 def _reads(node: ast.AST, attribute: str) -> bool:
-    """A read of ``<attribute>`` in any form the tree could use: ``x.<a>``;
-    ``x["<a>"]`` (a ``model_dump()`` or ``vars()`` row); and the name as a
-    call's argument -- ``getattr(x, "<a>")``, ``hasattr``,
-    ``attrgetter("<a>")``, ``pl.col("<a>")``, ``row.get("<a>")`` (Story 5.1's
-    two review rounds)."""
-    if isinstance(node, ast.Attribute) and node.attr == attribute:
-        return True
-    if (
-        isinstance(node, ast.Subscript)
-        and isinstance(node.slice, ast.Constant)
-        and node.slice.value == attribute
-    ):
-        return True
-    return isinstance(node, ast.Call) and any(
-        isinstance(arg, ast.Constant) and arg.value == attribute
-        for arg in node.args
-    )
+    """A read of ``<attribute>`` in any form the tree could use (Story 5.1's
+    three review rounds):
+
+    * the attribute, ``x.<a>``;
+    * a subscript, ``x["<a>"]`` (a ``model_dump()`` or ``vars()`` row);
+    * the name in a call's arguments, positional or keyword, alone or in a
+      list, set, tuple or dict key -- ``getattr(x, "<a>")``, ``hasattr``,
+      ``attrgetter``, ``pl.col("<a>")``, ``pl.col(name="<a>")``,
+      ``row.get("<a>")``, ``sort(by="<a>")``, ``model_dump(include={"<a>"})``;
+    * a match pattern, ``case C(<a>=x)`` or ``case {"<a>": x}``;
+    * a comparison with the name, ``"<a>" in x`` or ``key == "<a>"``.
+    """
+    if isinstance(node, ast.Attribute):
+        return node.attr == attribute
+    if isinstance(node, ast.Subscript):
+        return _names(node.slice, attribute)
+    if isinstance(node, ast.Call):
+        return any(_names(arg, attribute) for arg in node.args) or any(
+            _names(keyword.value, attribute) for keyword in node.keywords
+        )
+    if isinstance(node, ast.MatchClass):
+        return attribute in node.kwd_attrs
+    if isinstance(node, ast.MatchMapping):
+        return any(_names(key, attribute) for key in node.keys)
+    if isinstance(node, ast.Compare):
+        return any(_names(side, attribute) for side in (node.left, *node.comparators))
+    return False
 
 
 def _functions_reading(tree: ast.AST, attribute: str) -> set[str]:
-    """Every function or method that reads ``<attribute>``, each enclosing
-    one named (a nested function reports under its outer one too), and
-    :data:`MODULE_LEVEL` for a read in no function at all."""
+    """Every function or method that reads ``<attribute>``, by its qualified
+    name (``Class.method``, ``outer.inner``), each enclosing one named (a
+    nested function reports under its outer one too); a class for a read in
+    its body outside its methods, and :data:`MODULE_LEVEL` for a read in no
+    function and no class."""
     found: set[str] = set()
 
-    def visit(node: ast.AST, enclosing: tuple[str, ...]) -> None:
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            enclosing = (*enclosing, node.name)
+    def visit(node: ast.AST, scope: str, enclosing: tuple[str, ...]) -> None:
+        if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            scope = f"{scope}.{node.name}" if scope else node.name
+            if not isinstance(node, ast.ClassDef):
+                enclosing = (*enclosing, scope)
         if _reads(node, attribute):
-            found.update(enclosing or (MODULE_LEVEL,))
+            found.update(enclosing or (scope or MODULE_LEVEL,))
         for child in ast.iter_child_nodes(node):
-            visit(child, enclosing)
+            visit(child, scope, enclosing)
 
-    visit(tree, ())
+    visit(tree, "", ())
     return found
 
 
@@ -308,7 +339,8 @@ def test_the_guard_runs_over_every_module() -> None:
 def test_the_reader_finder_sees_the_listed_forms() -> None:
     """The guard's own reach, form by form: the attribute, the subscript,
     ``getattr``, ``hasattr``, ``attrgetter``, ``pl.col``, a nested function
-    and a read outside every function -- and not a longer name."""
+    and a read outside every function -- and not a longer name. The third
+    round's forms are in the next test."""
     source = "\n".join(
         [
             "f = lambda p: p.opponent",
@@ -334,11 +366,62 @@ def test_the_reader_finder_sees_the_listed_forms() -> None:
         MODULE_LEVEL,
         "g",
         "h",
-        "inner",
+        "h.inner",
         "m",
         "n",
         "o",
         "q",
+    }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "df.sort(by='opponent')",
+        "pl.col(name='opponent')",
+        "df.select(['map', 'opponent'])",
+        "df.select({'opponent'})",
+        "df.select(('map', ('opponent',)))",
+        "m.model_dump(include={'opponent'})",
+        "m.model_dump(include={'opponent': True})",
+        "'opponent' in row",
+        "key == 'opponent'",
+        "rows[('map', 'opponent')]",
+    ],
+)
+def test_the_reader_finder_sees_the_third_rounds_forms(body: str) -> None:
+    """Story 5.1's third round: keyword arguments, the name nested in a
+    list, set, tuple or dict argument, a comparison and a tuple subscript."""
+    source = f"def f(df, pl, m, row, key, rows):\n    return {body}\n"
+    assert _functions_reading(ast.parse(source), "opponent") == {"f"}
+
+
+def test_the_reader_finder_sees_match_patterns_and_qualified_names() -> None:
+    """A match class pattern and a mapping pattern read the field; a method
+    is named with its class, so two classes' methods of one name are two
+    readers (``domain/report.py`` has two ``_empty_is_not_a_name``)."""
+    source = "\n".join(
+        [
+            "class A:",
+            "    def same(self, p):",
+            "        match p:",
+            "            case PlayedMap(opponent=o):",
+            "                return o",
+            "class B:",
+            "    def same(self, p):",
+            "        match p:",
+            "            case {'opponent': o}:",
+            "                return o",
+            "    seen = 'opponent' in vars()",
+            "class C:",
+            "    def same(self, p):",
+            "        return p",
+        ]
+    )
+    assert _functions_reading(ast.parse(source), "opponent") == {
+        "A.same",
+        "B.same",
+        "B",
     }
 
 

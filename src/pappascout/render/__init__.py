@@ -116,17 +116,28 @@ def template_digest() -> str:
         A 64-character hexadecimal digest of **the very text**
         :func:`render_report` sets.
     """
-    return hashlib.sha256(template_text().encode("utf-8")).hexdigest()
+    return _digest(template_text())
+
+
+#: The short report's format (Story 5.1): it has no template, so its code is
+#: its format.
+SHORT_FORMAT_PATH = Path(__file__).resolve().parent / "short.py"
 
 
 def short_format_digest() -> str:
-    """The sha256 of the short report's format (Story 5.1): the source of
-    ``render/short.py``, line endings normalised as :func:`template_text`
-    normalises the template's. The short report has no template, so its
-    code is its format, and the ``render`` stage's parameter hash covers it.
+    """The sha256 of :data:`SHORT_FORMAT_PATH`'s source, as
+    :func:`template_digest` digests the template, for the ``render`` stage's
+    parameter hash.
+
+    The line endings are normalised by ``read_text`` itself, which reads in
+    universal-newline mode (measured 2026-10-14: a CRLF file reads as
+    ``"a\\nb\\n"``), so a CRLF and an LF checkout digest alike.
     """
-    source = (Path(__file__).parent / "short.py").read_text(encoding="utf-8")
-    return hashlib.sha256(source.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+    return _digest(SHORT_FORMAT_PATH.read_text(encoding="utf-8"))
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 @lru_cache(maxsize=1)

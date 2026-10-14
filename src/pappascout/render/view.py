@@ -249,7 +249,6 @@ SHORT_REPORT_VIEW_PARTS: tuple[str, ...] = (
     "_Flags",
     "_grenade",
     "_route_place_label",
-    "_seconds",
 )
 
 #: The grenade types' Finnish names. These are **presentation**, so they live

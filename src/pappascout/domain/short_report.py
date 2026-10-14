@@ -1,7 +1,9 @@
 """The short report's rounds (Story 5.1).
 
 The product owner's short report shows, per map, side and buy type, the
-three latest rounds: one line saying where the round went, and one picture
+three latest rounds -- the first three in the map's demo order (newest match
+first, undated demos after the dated ones by their id), and inside one demo
+the later round first: one line saying where the round went, and one picture
 of both teams at one moment. This module picks those rounds and derives the
 line's parts and the picture's marks, and ``aggregate`` writes them into
 ``report.json`` (:attr:`~pappascout.domain.report.MapReport.short_rounds`,
@@ -12,19 +14,21 @@ engines** -- named once, as a contract, in
 named the same way in both reports. Nothing here is Finnish: the words are
 ``render``'s.
 
-Both teams' tables, and three lineup filters
---------------------------------------------
+Both teams' tables, and the lineup filters
+------------------------------------------
 :func:`with_short_rounds` is the report's **second builder**, and unlike
 :func:`~pappascout.domain.aggregate.build_report` it reads both teams'
 tables, because the picture draws both. The rule: the opponent's positions,
 deaths and grenades go **into the picture only**; every part of the line
-reads the scouted team alone, through three lineup filters -- **its sample
-points** (the routes, the site entries, the CT positions), **its deaths**
-(the site entries by death and every *kuoli*), and **its grenades** (the
-line's utility). ``tests/test_short_report.py`` holds each one. The one
-place the opponent's time reaches the line is the picture's moment: the
-round's first death, of either team, moves it -- and the CT positions are
-at their own sample point, not the picture's.
+reads the scouted team alone, through its lineup -- **its sample points**
+(the routes, the site entries, the CT positions), **its deaths** (the site
+entries by death, the later sites, every *kuoli*), **its kills** (the later
+sites, by the attacker's area) and **its grenades** (the line's utility).
+``tests/test_short_report.py`` holds each one. **The opponent's time
+reaches the picture and its caption only**: the round's first death, of
+either team, moves the picture's moment; no part of the line reads that
+moment -- the CT positions are at their own 12 s sample point, not the
+picture's.
 
 The picture's moment
 --------------------
@@ -55,29 +59,38 @@ What the picture draws (his answers of 2026-10-14):
 
 The line
 --------
-**T side** (his decision 1 of 2026-10-14, and the lead's A2-A3 of both
-rounds). A player **reached a site** when he was sampled alive on the game's
-``BombsiteA`` / ``BombsiteB`` (:data:`~pappascout.constants.SITE_AREAS`) at
-any sample point, or **was killed on it at any moment of the round** (the
-kill's victim area); the site's moment is the earliest of those. The window
-is therefore the round for deaths and the sample grid for the living -- a
-player who walked onto a site after the last sample point and lived is not
-seen, and the legend says so. He is counted under the site by **his way in
-only**: the last junction his route was sampled at before that moment; his
-first junction is not a way in, so a player seen at no junction after it is
-*suoraan* (``way_in`` ``None``), and a step named like the site itself is
-not a way in. The site counts how many of its players died, **from the
-deaths table over the whole round**. **Any other player** is ``start -> end``:
-his first junction (the spawn stripped, :func:`~pappascout.domain.aggregate
+**T side** (his decision 1 of 2026-10-14, and the lead's A1-A6 of the third
+round). A player **reached a site** when he was sampled alive on the game's
+``BombsiteA`` / ``BombsiteB`` (:data:`~pappascout.constants.SITE_AREAS`), or
+was killed on it **by the round's last sample point** -- the window the
+route's own death step has (:func:`~pappascout.domain.aggregate
+._junction_path`); the site's moment is the earliest of those. A death after
+the last sample point is no entry: the path from his last sample to the site
+is not seen, so a way in read off it would be false (*"B-sitelle 139,8 s:
+1 t ramp"*). He is counted under the site by **his way in only**: the last
+junction his route was sampled at before that moment; his first junction is
+not a way in, so a player seen at no junction after it is *suoraan*
+(``way_in`` ``None``), and a step named like the site itself is not a way
+in. The site counts how many of its players died **at any moment of the
+round**, on it or off it, from the deaths table.
+
+What came **after the last sample point** is said apart, never as an entry:
+a site where one of the team's players was killed, or killed from, and that
+no sample reached (:class:`~pappascout.domain.report.ShortLater`); and the
+bomb, when the round's win reason says it exploded or was defused
+(:data:`BOMB_WIN_REASONS`). **Any other player** is ``start -> end``: his
+first junction (the spawn stripped, :func:`~pappascout.domain.aggregate
 ._from_first_junction`) and the last place he was sampled alive -- or, if he
-died at any moment, the place of the kill.
+died at any moment, the place of the kill. A player killed in a round with no
+sample point has no route, and is still in the line by his death's place.
 
 **CT side** (the lead's A1 of the second round): where each CT stands at
 the **12 s sample point** -- or the round's last sample point before it,
-named -- by his callouts, grouped by place and counted; a CT killed before
-that moment is ``kuoli <place>``. No site grouping: the stack rule's site
-groups put mid, transit and spawn areas under a site and differ from demo to
-demo, and 19 of 74 rotations read off them were false.
+named -- by his callouts, grouped by place and counted; a CT killed by that
+sample point is ``kuoli <place>``, and only that, even if a sample there
+still holds him. No site grouping: the stack rule's site groups put mid,
+transit and spawn areas under a site and differ from demo to demo, and 19 of
+74 rotations read off them were false.
 
 **Both sides**: the team's own smokes and fires (his decision 2: smokes
 and molotovs, flashes dropped) thrown by the last sample point, named by
@@ -92,10 +105,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from math import isfinite
 from typing import Any, get_args
 
-from pappascout.constants import ROUND_TYPES, SITE_AREAS
+from pappascout.constants import SITE_AREAS
 from pappascout.domain import sampling
 from pappascout.domain.aggregate import (
     RoundKey,
+    _death_step,
     _demo_place,
     _from_first_junction,
     _grenades,
@@ -105,6 +119,7 @@ from pappascout.domain.aggregate import (
     _position,
     _round_key,
     _round_paths,
+    _route_deaths,
     _route_place,
     _sample_seconds,
     _spawn_labels,
@@ -114,15 +129,18 @@ from pappascout.domain.aggregate import (
 )
 from pappascout.domain.models import MapCallouts
 from pappascout.domain.report import (
+    ROUTE_PATTERN_ROUND_TYPES,
     MapPicture,
     PictureFit,
     PictureFloor,
     Report,
     RoutePlace,
+    ShortBomb,
     ShortDeath,
     ShortGrenade,
     ShortGrenadeType,
     ShortGroup,
+    ShortLater,
     ShortPosition,
     ShortReportRules,
     ShortRound,
@@ -131,6 +149,7 @@ from pappascout.domain.report import (
     ShortUtility,
     ShortWay,
 )
+from pappascout.errors import AggregateError
 
 __all__ = [
     "SHORT_ROUND_TYPES",
@@ -140,21 +159,19 @@ __all__ = [
     "SHORT_GRENADES",
     "FIRE_BURN_SECONDS",
     "FIRE_AIRBURST_SECONDS",
+    "BOMB_WIN_REASONS",
     "picture_moment",
     "map_picture",
     "short_rounds_for",
     "with_short_rounds",
 ]
 
-#: The buy types the short report shows: every round type but overtime and
-#: the anomaly -- his example's pistol, force, eco and default, and the half
-#: buy (his decision 3, 2026-10-14). Derived from
-#: :data:`~pappascout.constants.ROUND_TYPES` rather than listed, so it cannot
-#: drift from it; the **order** the blocks print in is ``render``'s, its
+#: The buy types the short report shows: his example's pistol, force, eco
+#: and default, and the half buy (his decision 3, 2026-10-14) -- exactly the
+#: types the route patterns are built for, so it is that tuple and not a
+#: second list. The **order** the blocks print in is ``render``'s, its
 #: ``ROUND_TYPE_ORDER``, which ``domain`` may not import (the layering rule).
-SHORT_ROUND_TYPES: tuple[str, ...] = tuple(
-    t for t in ROUND_TYPES if t not in ("ot", "anomaly")
-)
+SHORT_ROUND_TYPES: tuple[str, ...] = ROUTE_PATTERN_ROUND_TYPES
 #: His decision 4 of 2026-10-06: the three latest.
 SHORT_ROUNDS_PER_BLOCK = 3
 #: His decision 2 of 2026-10-06: 12 s after freeze end ...
@@ -178,6 +195,14 @@ FIRE_BURN_SECONDS = 7.0
 #: the fuse, so the 26 fires that landed between 1.95 and 1.99 s still burn
 #: (a cut at 1.95 s would take them too): 297 airbursts, not 323.
 FIRE_AIRBURST_SECONDS = 1.99
+#: The round win reasons (``ROUNDS.win_reason``) that say the bomb was
+#: planted, and how it ended. Measured 2026-10-14 over the archive's 724
+#: round rows: ``t_killed`` 278, ``ct_killed`` 270, ``bomb_exploded`` 90,
+#: ``bomb_defused`` 82, ``time_ran_out`` 4.
+BOMB_WIN_REASONS: dict[str, ShortBomb] = {
+    "bomb_exploded": "exploded",
+    "bomb_defused": "defused",
+}
 
 
 def picture_moment(
@@ -196,18 +221,36 @@ def picture_moment(
     return asked, None, False
 
 
-def map_picture(callouts: MapCallouts | None) -> MapPicture | None:
+def map_picture(
+    map_name: str, callouts: MapCallouts | None
+) -> MapPicture | None:
     """The guide image a map's splits are drawn on, one floor per distinct
     fit and height range (Nuke draws its lower floor apart), lowest first;
-    ``None`` for a map with no split."""
-    image: str | None = None
+    ``None`` for a map with no split.
+
+    Raises:
+        AggregateError: If the map's splits name two images: each split's
+            fit is to its own image, so one picture cannot hold them both.
+    """
+    images = {
+        entry.split.image
+        for entry in (callouts or {}).values()
+        if entry.split is not None
+    }
+    if not images:
+        return None
+    if len(images) > 1:
+        raise AggregateError(
+            f"The splits of {map_name} in callouts.toml name {len(images)} "
+            f"guide images ({', '.join(sorted(images))}). The short report "
+            "draws a map on one picture, and each split's fit is to its own "
+            "image.\nGive every split of the map the same image and fit, then "
+            "run the aggregate again."
+        )
     floors: dict[tuple, PictureFloor] = {}
     for entry in (callouts or {}).values():
         split = entry.split
         if split is None:
-            continue
-        image = image or split.image
-        if split.image != image:
             continue
         floors.setdefault(
             (split.fit.model_dump_json(), split.zmin, split.zmax),
@@ -217,10 +260,8 @@ def map_picture(callouts: MapCallouts | None) -> MapPicture | None:
                 zmax=split.zmax,
             ),
         )
-    if image is None:
-        return None
     return MapPicture(
-        image=image,
+        image=images.pop(),
         floors=sorted(floors.values(), key=lambda floor: floor.floor_band),
     )
 
@@ -237,16 +278,11 @@ def _place(token: Any) -> RoutePlace:
 
 
 def _death_place(
-    death: Mapping[str, Any], callouts: MapCallouts | None, uncertain: frozenset[str]
+    death: Any, callouts: MapCallouts | None, uncertain: frozenset[str]
 ) -> RoutePlace:
-    """Where a kill happened, named as a route names a death's step."""
-    place = _route_place(
-        _observed_area(death["victim_area"]),
-        callouts,
-        uncertain,
-        _position(death, "victim_area"),
-    )
-    return RoutePlace(area=place.label, flag=place.flag)
+    """Where a kill happened (a :func:`~pappascout.domain.aggregate
+    ._route_deaths` value), named as the route names a death's step."""
+    return _place(_death_step(death, callouts, uncertain))
 
 
 def _order(place: RoutePlace | None) -> tuple:
@@ -279,6 +315,8 @@ def short_rounds_for(
     lineup_keys: Iterable[str],
     demo_order: Mapping[str, int],
     callouts: MapCallouts | None,
+    *,
+    rounds: Sequence[Mapping[str, Any]],
 ) -> list[ShortRound]:
     """One map's short rounds: per side (T, CT) and per
     :data:`SHORT_ROUND_TYPES` type, the :data:`SHORT_ROUNDS_PER_BLOCK`
@@ -295,12 +333,18 @@ def short_rounds_for(
             (:func:`~pappascout.domain.aggregate.demo_order_of`). A demo it
             does not place sorts after, by its id.
         callouts: The map's callout table.
+        rounds: The map's ``ROUNDS`` rows, for each round's win reason.
     """
     own = tuple(lineup_keys)
     own_set = set(own)
     own_ticks = [t for t in ticks if t["lineup_key"] in own_set]
     ticks_by_round = _by_round(ticks)
     deaths_by_round = _by_round(deaths)
+    reasons = {
+        key: row["win_reason"]
+        for row in rounds
+        if (key := _round_key(row)) is not None
+    }
 
     shorts: list[ShortRound] = []
     for side in ("T", "CT"):
@@ -317,6 +361,9 @@ def short_rounds_for(
             if not chosen:
                 continue
             outcome, paths = _round_paths(chosen, own_ticks, deaths, own, callouts)
+            # The second lineup filter: the scouted team's own deaths, as
+            # the route reads them (the earliest per player).
+            died = _route_deaths(deaths, set(outcome), own)
             shorts.extend(
                 _short_round(
                     key,
@@ -326,6 +373,8 @@ def short_rounds_for(
                     paths[key][0],
                     ticks_by_round.get(key, []),
                     deaths_by_round.get(key, []),
+                    died.get(key, {}),
+                    reasons.get(key),
                     events,
                     own_set,
                     callouts,
@@ -343,6 +392,8 @@ def _short_round(
     paths: Mapping[str, list],
     round_ticks: Sequence[Mapping[str, Any]],
     round_deaths: Sequence[Mapping[str, Any]],
+    died: Mapping[str, Any],
+    win_reason: str | None,
     events: Sequence[Mapping[str, Any]],
     own: set[str],
     callouts: MapCallouts | None,
@@ -358,25 +409,20 @@ def _short_round(
     ]
     first_death = min((float(d["t_s"]) for d in timed_deaths), default=None)
     asked, moment, after = picture_moment(moments, first_death)
-    # The second lineup filter: the scouted team's own deaths, the earliest
-    # per player (a player dies once; a second row is a broken table).
-    own_deaths: dict[str, Mapping[str, Any]] = {}
-    for d in sorted(timed_deaths, key=lambda d: d["t_s"]):
-        if d["victim_lineup_key"] in own:
-            own_deaths.setdefault(str(d["victim_id"]), d)
 
     sites: list[ShortSite] = []
+    later: list[ShortLater] = []
     groups: list[ShortGroup] = []
     without = 0
     setup: list[ShortSpot] = []
     setup_seconds: float | None = None
     if side == "T":
-        sites, groups, without = _t_line(
-            paths, time_ticks, own_deaths, own, callouts, uncertain
+        sites, later, groups, without = _t_line(
+            paths, time_ticks, round_deaths, died, own, last, callouts, uncertain
         )
     else:
         setup, setup_seconds = _ct_line(
-            time_ticks, own_deaths, own, moments, callouts, uncertain
+            time_ticks, died, own, moments, callouts, uncertain
         )
 
     utility: dict[tuple[str, RoutePlace], int] = {}
@@ -391,7 +437,7 @@ def _short_round(
             continue
         if gtype in _FIRES and ended - thrown >= FIRE_AIRBURST_SECONDS:
             continue
-        # The line: the scouted team's own (the third lineup filter),
+        # The line: the scouted team's own (the grenades' lineup filter),
         # thrown by the last sample point, with a place -- named as the
         # statistics name a detonation: by its own position, never by a
         # height band.
@@ -443,6 +489,8 @@ def _short_round(
         round_type=round_type,
         won=won,
         sites=sites,
+        later=later,
+        bomb=BOMB_WIN_REASONS.get(win_reason or "") if side == "T" else None,
         groups=groups,
         players_without_route=without,
         setup=setup,
@@ -484,12 +532,14 @@ def _short_round(
 def _t_line(
     paths: Mapping[str, list],
     time_ticks: Sequence[Mapping[str, Any]],
-    own_deaths: Mapping[str, Mapping[str, Any]],
+    round_deaths: Sequence[Mapping[str, Any]],
+    died: Mapping[str, Any],
     own: set[str],
+    last: float | None,
     callouts: MapCallouts | None,
     uncertain: frozenset[str],
-) -> tuple[list[ShortSite], list[ShortGroup], int]:
-    """The T line's sites and groups (the module's docstring)."""
+) -> tuple[list[ShortSite], list[ShortLater], list[ShortGroup], int]:
+    """The T line's sites, later sites and groups (the module's docstring)."""
     spawns = _spawn_labels(callouts, uncertain)
     site_of = {area: site for site, area in SITE_AREAS.items()}
     site_label = {
@@ -497,7 +547,8 @@ def _t_line(
         for site, area in SITE_AREAS.items()
     }
     # Each own player's first moment on a site: sampled alive on it (the
-    # first lineup filter), or killed on it at any moment of the round.
+    # sample points' lineup filter), or killed on it by the last sample
+    # point (the deaths' one).
     entry: dict[str, tuple[float, str]] = {}
     for t in time_ticks:
         site = site_of.get(t["area"])
@@ -506,18 +557,35 @@ def _t_line(
             player = str(t["player_id"])
             if player not in entry or seconds < entry[player][0]:
                 entry[player] = (seconds, site)
-    for player, d in own_deaths.items():
-        site = site_of.get(_observed_area(d["victim_area"]))
-        if site is not None and (
-            player not in entry or d["t_s"] < entry[player][0]
-        ):
-            entry[player] = (float(d["t_s"]), site)
+    # After the last sample point: killed on a site, or killing from one.
+    after: list[tuple[str | None, float]] = []
+    for player, (area, seconds, _) in died.items():
+        site = site_of.get(area)
+        if site is None or last is None:
+            continue
+        if seconds > last:
+            after.append((site, seconds))
+        elif player not in entry or seconds < entry[player][0]:
+            entry[player] = (seconds, site)
+    if last is not None:
+        after += [
+            (site_of.get(_observed_area(d.get("attacker_area"))), float(d["t_s"]))
+            for d in round_deaths
+            if d["attacker_lineup_key"] in own
+            and d["t_s"] is not None
+            and d["t_s"] > last
+        ]
+    reached = {site for _, site in entry.values()}
+    first_after: dict[str, float] = {}
+    for site, seconds in after:
+        if site is not None and site not in reached:
+            first_after[site] = min(first_after.get(site, seconds), seconds)
 
     # The site players are the entries themselves -- so the lineup filters
     # above keep the opponent out of them, and a player killed on the site
     # with no route still counts (*suoraan*).
     ways: dict[str, Counter[RoutePlace | None]] = {}
-    died: Counter[str] = Counter()
+    dead: Counter[str] = Counter()
     first: dict[str, float] = {}
     for player, (moment, site) in entry.items():
         seen = _from_first_junction(
@@ -532,18 +600,20 @@ def _t_line(
         # started, not a way in, so it alone leaves him *suoraan*.
         way_in = _place(before[-1]) if len(before) >= 2 else None
         ways.setdefault(site, Counter())[way_in] += 1
-        died[site] += player in own_deaths
+        dead[site] += player in died
         first[site] = min(first.get(site, moment), moment)
 
+    # Every other player with a route or a death: a player killed in a round
+    # with no sample point has no route, and is in the line by his death.
     groups: Counter[tuple[RoutePlace | None, RoutePlace | None, bool]] = Counter()
     without = 0
-    for player, tokens in paths.items():
+    for player in set(paths) | set(died):
         if player in entry:
             continue
         seen = _from_first_junction(
-            [tok for tok in tokens if tok.fate == "seen"], spawns
+            [tok for tok in paths.get(player, []) if tok.fate == "seen"], spawns
         )
-        death = own_deaths.get(player)
+        death = died.get(player)
         if not seen and death is None:
             without += 1
             continue
@@ -566,15 +636,21 @@ def _t_line(
                     ways[site].items(), key=lambda item: (-item[1], _order(item[0]))
                 )
             ],
-            died=died[site],
+            died=dead[site],
         )
         for site in sorted(first, key=lambda s: (first[s], s))
     ]
     return (
         sites,
         [
-            ShortGroup(players=n, start=start, end=end, died=dead)
-            for (start, end, dead), n in sorted(
+            ShortLater(site=site, seconds=seconds)
+            for site, seconds in sorted(
+                first_after.items(), key=lambda item: (item[1], item[0])
+            )
+        ],
+        [
+            ShortGroup(players=n, start=start, end=end, died=gone)
+            for (start, end, gone), n in sorted(
                 groups.items(),
                 key=lambda item: (
                     -item[1],
@@ -590,7 +666,7 @@ def _t_line(
 
 def _ct_line(
     time_ticks: Sequence[Mapping[str, Any]],
-    own_deaths: Mapping[str, Mapping[str, Any]],
+    died: Mapping[str, Any],
     own: set[str],
     moments: Sequence[float],
     callouts: MapCallouts | None,
@@ -602,20 +678,25 @@ def _ct_line(
     if not before:
         return [], None
     at = max(before)
+    dead = {player: d for player, d in died.items() if d[1] <= at}
     spots: Counter[tuple[RoutePlace, bool]] = Counter()
     for t in time_ticks:
-        if t["lineup_key"] in own and t["is_alive"] and _sample_seconds(t) == at:
+        if (
+            t["lineup_key"] in own
+            and t["is_alive"]
+            and _sample_seconds(t) == at
+            and str(t["player_id"]) not in dead
+        ):
             place = _route_place(
                 _observed_area(t["area"]), callouts, uncertain, _position(t, "area")
             )
             spots[(RoutePlace(area=place.label, flag=place.flag), False)] += 1
-    for d in own_deaths.values():
-        if d["t_s"] <= at:
-            spots[(_death_place(d, callouts, uncertain), True)] += 1
+    for d in dead.values():
+        spots[(_death_place(d, callouts, uncertain), True)] += 1
     return (
         [
-            ShortSpot(place=place, players=n, died=died)
-            for (place, died), n in sorted(
+            ShortSpot(place=place, players=n, died=gone)
+            for (place, gone), n in sorted(
                 spots.items(),
                 key=lambda item: (item[0][1], -item[1], _order(item[0][0])),
             )
@@ -653,6 +734,7 @@ def with_short_rounds(
     ticks: Sequence[Mapping[str, Any]],
     events: Sequence[Mapping[str, Any]],
     deaths: Sequence[Mapping[str, Any]],
+    rounds: Sequence[Mapping[str, Any]],
     callouts: Mapping[str, MapCallouts],
 ) -> Report:
     """The report with every map's short rounds, its picture and the rules
@@ -672,6 +754,7 @@ def with_short_rounds(
             ("ticks", ticks),
             ("events", events),
             ("deaths", deaths),
+            ("rounds", rounds),
         )
     }
     maps = []
@@ -693,8 +776,9 @@ def with_short_rounds(
                         report.team.lineup_keys,
                         demo_order_of(map_report.played_maps),
                         map_callouts,
+                        rounds=of_map["rounds"],
                     ),
-                    "picture": map_picture(map_callouts),
+                    "picture": map_picture(map_report.map_name, map_callouts),
                 }
             )
         )

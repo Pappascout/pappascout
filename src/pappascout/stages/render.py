@@ -218,6 +218,7 @@ def run(
     short = render_short_report(report, images)
     outputs = [markdown_rel]
     failure: PappascoutError | None = None
+    cause: OSError | None = None
     if short is not None:
         html_rel = report_html(team_key, name)
         html_path = archive.resolve(html_rel)
@@ -226,13 +227,15 @@ def run(
         # a file landing between the two would meet this.
         try:
             os.close(os.open(html_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-        except FileExistsError:
+        except FileExistsError as exc:
+            cause = exc
             failure = PappascoutError(
                 f"The short report {html_path} already exists, and an old "
                 f"report is never overwritten. The Markdown report was written "
                 f"to {path}; run the command again for a new name."
             )
         except OSError as exc:
+            cause = exc
             failure = PappascoutError(
                 f"The short report {html_path} could not be reserved: {exc}\n"
                 f"The Markdown report was written to {path}."
@@ -244,6 +247,7 @@ def run(
             except OSError as exc:
                 with contextlib.suppress(OSError):
                     html_path.unlink()
+                cause = exc
                 failure = PappascoutError(
                     f"The short report could not be written to {html_path}: "
                     f"{exc}\nThe Markdown report was written to {path}. Check "
@@ -254,7 +258,7 @@ def run(
     # The manifest is written whatever became of the short report: the
     # Markdown report exists, and it is what the manifest's outputs name.
     manifest_rel = render_manifest(team_key, name)
-    Manifest.new(
+    manifest = Manifest.new(
         result_id=str(markdown_rel),
         stage=STAGE,
         params_hash=_params_hash(settings),
@@ -265,9 +269,19 @@ def run(
         tool_versions=_tools(),
         status="ok",
         outputs=tuple(str(o) for o in outputs),
-    ).write(archive.resolve(manifest_rel))
+    )
+    try:
+        manifest.write(archive.resolve(manifest_rel))
+    except OSError as exc:
+        if failure is None:
+            raise
+        # The short report's failure is the one the user must hear first; a
+        # manifest that failed after it must not take its place.
+        raise PappascoutError(
+            f"{failure}\nThe manifest could not be written either: {exc}"
+        ) from cause
     if failure is not None:
-        raise failure
+        raise failure from cause
 
     return StageResult(
         stage=STAGE,
@@ -277,7 +291,12 @@ def run(
         outputs=tuple(outputs),
         manifest_path=manifest_rel,
         duration_s=time.perf_counter() - started,
-        stats={**_stats(report, markdown), "guide_image_problems": problems},
+        # The images are read for every map with a picture, but a problem is
+        # the user's only when a short report was written to show it.
+        stats={
+            **_stats(report, markdown),
+            "guide_image_problems": problems if short is not None else [],
+        },
     )
 
 
@@ -594,7 +613,8 @@ def _inputs(archive: ArchivePaths, team_key: str) -> list[ManifestInput]:
 
 
 def _params_hash(settings: ReportSettings) -> str:
-    """The parameter hash from the report template and the stage's own section.
+    """The parameter hash from the report template, the short report's
+    module source (Story 5.1) and the stage's own section.
 
     The thresholds, the time windows and the samplings come from
     ``report.json``, so they are not here. The stage's own settings are these:
@@ -607,10 +627,15 @@ def _params_hash(settings: ReportSettings) -> str:
     quietly at exactly the moment a sixth rule is added to the section. The
     same choice as in ``aggregate`` with the ``[aggregate]`` section.
 
-    **The hash does not cover the program's own side.**
-    :mod:`pappascout.render.view` picks every row and every wording, and
-    changing it shows up in this hash not at all -- two reports with identical
-    manifests are therefore no proof that they came from the same code. A
+    **The hash covers two of the program's files and no more.** The
+    template, and since Story 5.1 the source of ``render/short.py``
+    (:func:`~pappascout.render.short_format_digest`). The rest of the
+    program's side is not covered: :mod:`pappascout.render.view` picks every
+    row and every wording of the Markdown, and the short report also writes
+    with ``view``'s parts (``SHORT_REPORT_VIEW_PARTS``) and draws with
+    ``report.json``'s projection (``PictureFit.pixel``); changing any of them
+    shows up in this hash not at all -- two reports with identical manifests
+    are therefore no proof that they came from the same code. A
     stale report still cannot get out, because this stage is never skipped on
     the strength of the manifest (see :func:`run`); the shortcoming is recorded
     in the design's ``deferred-work.md``, which lives in the BMAD output

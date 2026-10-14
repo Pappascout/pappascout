@@ -10,10 +10,12 @@ part, every position and every rule the legend states comes from
 The vocabulary is Finnish, as all report content is (AD-11's boundary);
 everything else here is English. A place is written by the long report's own
 function (:func:`~pappascout.render.view._route_place_label`) with an HTML
-escape instead of its Markdown one, and the arrow, the seconds, the grenade
-names, the date and opponent marks and the block order are the long
-report's too -- the private ones named as one contract,
-:data:`~pappascout.render.view.SHORT_REPORT_VIEW_PARTS`.
+escape instead of its Markdown one, and the arrow, the grenade names, the
+date and opponent marks and the block order are the long report's too --
+the private ones named as one contract,
+:data:`~pappascout.render.view.SHORT_REPORT_VIEW_PARTS`. Seconds are
+written by :func:`~pappascout.constants.seconds_label`, the one spelling the
+long report's rows use.
 
 The picture is the map's guide image (:attr:`~pappascout.domain.report
 .MapReport.picture`) with the positions projected by each floor's fit
@@ -33,6 +35,7 @@ from collections.abc import Mapping
 
 from PIL import Image, ImageDraw, UnidentifiedImageError
 
+from pappascout.constants import seconds_label
 from pappascout.domain.report import (
     MapPicture,
     MapReport,
@@ -54,7 +57,6 @@ from pappascout.render.view import (
     _Flags,
     _grenade,
     _route_place_label,
-    _seconds,
 )
 
 __all__ = ["render_short_report", "image_problem"]
@@ -97,7 +99,12 @@ ROUND_FI = "kierros {round_no}"
 SITE_FI = "{site}-sitelle {seconds} s: {ways}"
 SITE_DIED_FI = " ({died} kuoli)"
 DIRECT_FI = "suoraan"
-NO_SITE_FI = "ei sitellä"
+NO_SITE_FI = "ei sitellä {seconds} s mennessä"
+LATER_FI = "myöhemmin {site}-sitellä {seconds} s"
+BOMB_FI: dict[str, str] = {
+    "exploded": "pommi räjähti",
+    "defused": "pommi purettiin",
+}
 NO_ROUTE_FI = "{players} ilman reittiä"
 SETUP_FI = "{seconds} s: {spots}"
 PICTURE_FI = "Kuva {seconds} s"
@@ -121,13 +128,19 @@ LEGEND_FI = (
     "ensimmäistä kuolemaa (kumman tahansa joukkueen), viimeisin näytepiste "
     "siihen mennessä. Näytepisteet {first}-{last} s{interval}; lohkossa "
     "enintään {rounds} kierrosta. T: sitelle mennyt = oma pelaaja nähty "
-    "elossa sitellä jossain näytepisteessä tai kuollut sitellä missä "
-    "kohtaa kierrosta tahansa, sisääntulona viimeinen risteys ennen siteä "
-    "(suoraan = ei risteystä aloituksen jälkeen); viimeisen näytepisteen "
-    "jälkeen sitelle mennyt ja elossa pysynyt ei näy. Muut: ensimmäinen "
-    "risteys {arrow} viimeinen paikka. Kuolemat (kuoli) koko kierrokselta. "
-    "CT: sijainnit {picture} s näytepisteessä tai viimeisimmässä ennen sitä. "
-    "Utility: omat ({grenades}) {last} s asti; paikka on aina arvio."
+    "elossa sitellä näytepisteessä tai kuollut sitellä viimeiseen "
+    "näytepisteeseen mennessä, sisääntulona viimeinen risteys ennen siteä "
+    "(suoraan = ei risteystä aloituksen jälkeen); ({died_example}) = sitelle "
+    "menneistä kuoli kierroksen aikana, sitellä tai muualla. {later} = "
+    "viimeisen näytepisteen jälkeen oma pelaaja kuoli sitellä tai tappoi "
+    "sieltä; viimeisen näytepisteen jälkeen sitelle mennyt, joka ei kuollut "
+    "eikä tappanut sieltä, ei näy. {exploded} / {defused} = kierroksen "
+    "voittotapa. Muut: ensimmäinen "
+    "risteys {arrow} viimeinen paikka; T:n kuolemat (kuoli) koko "
+    "kierrokselta. CT: sijainnit {picture} s näytepisteessä tai "
+    "viimeisimmässä ennen sitä; CT:n kuolemat (kuoli) siihen näytepisteeseen "
+    "mennessä. Utility: omat ({grenades}) {last} s asti; paikka on aina "
+    "arvio."
 )
 LEGEND_INTERVAL_FI = " {seconds} sekunnin välein"
 LEGEND_UNDATED_FI = (
@@ -171,11 +184,11 @@ def _place(place: RoutePlace) -> str:
 
 
 def _time(value: float) -> str:
-    """A moment to a tenth, as the long report writes seconds (its
-    ``_seconds``: ``12``, ``28,7``). Not ``_median_seconds``, which always
-    shows a decimal (``12,0``): the short report's moments are mostly whole
-    sample points."""
-    return _seconds(round(value, 1))
+    """A moment to a tenth, as the long report writes seconds
+    (:func:`~pappascout.constants.seconds_label`: ``12``, ``28,7``) -- not as
+    its medians, which always show a decimal (``12,0``): the short report's
+    moments are mostly whole sample points."""
+    return seconds_label(round(value, 1))
 
 
 def _death_seconds(short: ShortRound, rules: ShortReportRules) -> str:
@@ -190,8 +203,13 @@ def _death_seconds(short: ShortRound, rules: ShortReportRules) -> str:
         if (moment >= shown) == (moment >= death) and (
             moment <= shown - rules.before_death_seconds
         ) == (moment <= death - rules.before_death_seconds):
-            return _seconds(shown)
-    return _seconds(death)
+            return seconds_label(shown)
+    return seconds_label(death)
+
+
+def _died(place: RoutePlace, died: bool) -> str:
+    """A place, after ``kuoli`` when a death happened there."""
+    return (ROUTE_DIED + " " if died else "") + _place(place)
 
 
 def _t_line(short: ShortRound) -> list[str]:
@@ -212,13 +230,19 @@ def _t_line(short: ShortRound) -> list[str]:
                 for site in short.sites
             )
         )
-    else:
-        parts.append(NO_SITE_FI)
+    elif short.last_sample_seconds is not None:
+        parts.append(NO_SITE_FI.format(seconds=_time(short.last_sample_seconds)))
+    parts.extend(
+        LATER_FI.format(site=later.site, seconds=_time(later.seconds))
+        for later in short.later
+    )
+    if short.bomb is not None:
+        parts.append(BOMB_FI[short.bomb])
     groups = []
     for group in short.groups:
         chain = [_place(group.start)] if group.start else []
         if group.end:
-            chain.append((ROUTE_DIED + " " if group.died else "") + _place(group.end))
+            chain.append(_died(group.end, group.died))
         groups.append(f"{group.players} " + f" {ROUTE_ARROW} ".join(chain))
     if short.players_without_route:
         groups.append(NO_ROUTE_FI.format(players=short.players_without_route))
@@ -231,8 +255,7 @@ def _ct_line(short: ShortRound) -> list[str]:
     if not short.setup or short.setup_seconds is None:
         return []
     spots = ", ".join(
-        f"{spot.players} " + (ROUTE_DIED + " " if spot.died else "") + _place(spot.place)
-        for spot in short.setup
+        f"{spot.players} {_died(spot.place, spot.died)}" for spot in short.setup
     )
     return [SETUP_FI.format(seconds=_time(short.setup_seconds), spots=spots)]
 
@@ -359,16 +382,24 @@ img{display:block;width:100%;max-width:480px;height:auto;border-radius:6px}
 
 
 def _round_meta(short: ShortRound, entry: PlayedMap | None) -> str:
-    """The round's header line, written as the long report writes a map's
-    demo row (``view._played_map_line``): a match in the index gets its date
-    and its opponent, each written out as missing when it is
-    (``MATCH_DATE_MISSING``, ``OPPONENT_MISSING``); a demo outside the index
-    says so once (``MATCH_NOT_INDEXED``) and is named by its whole id, the
-    only thing that tells it apart. Then the round and its outcome. The
-    opponent is **stated** on the round's own row, looked up by its demo --
-    never grouped or sorted by (Story 4.10, ``tests/test_layering.py``)."""
-    if entry is None or not entry.indexed:
-        meta = [MATCH_NOT_INDEXED, html.escape(short.map_demo_id)]
+    """The round's header line: the date as he wrote it (``dd.mm.yyyy``) and
+    ``vs`` the opponent -- his form, not the long report's demo row -- with
+    the long report's marks for what is missing (``MATCH_DATE_MISSING``,
+    ``OPPONENT_MISSING``, ``MATCH_NOT_INDEXED``). **The demo's whole id is on
+    every row a date does not tell apart**: a demo outside the index, and an
+    indexed one with no date -- two undated matches against one opponent
+    would otherwise read alike. With no entry on the map's demo list (a
+    hand-edited ``report.json``) the row is the id alone:
+    ``MATCH_NOT_INDEXED`` would be a claim about the index that the demo may
+    well contradict, under another map (``view._route_heading``). Then the
+    round and its outcome. The opponent is **stated** on the round's own
+    row, looked up by its demo -- never grouped or sorted by (Story 4.10,
+    ``tests/test_layering.py``)."""
+    demo = html.escape(short.map_demo_id)
+    if entry is None:
+        meta = [demo]
+    elif not entry.indexed:
+        meta = [MATCH_NOT_INDEXED, demo]
     else:
         meta = [
             entry.played_on.strftime("%d.%m.%Y")
@@ -378,6 +409,8 @@ def _round_meta(short: ShortRound, entry: PlayedMap | None) -> str:
             if entry.opponent is not None
             else OPPONENT_MISSING,
         ]
+        if entry.played_on is None:
+            meta.append(demo)
     meta += [ROUND_FI.format(round_no=short.round_no), OUTCOME_FI[short.won]]
     return " · ".join(meta)
 
@@ -451,17 +484,23 @@ def _map_section(
 def _legend(rules: ShortReportRules, undated: bool) -> str:
     grid = rules.sample_seconds
     text = LEGEND_FI.format(
-        fire=_seconds(rules.fire_burn_seconds),
-        airburst=_seconds(rules.fire_airburst_seconds),
-        picture=_seconds(rules.picture_seconds),
-        before=_seconds(rules.before_death_seconds),
-        first=_seconds(grid[0]) if grid else "?",
-        last=_seconds(grid[-1]) if grid else "?",
+        fire=seconds_label(rules.fire_burn_seconds),
+        airburst=seconds_label(rules.fire_airburst_seconds),
+        picture=seconds_label(rules.picture_seconds),
+        before=seconds_label(rules.before_death_seconds),
+        first=seconds_label(grid[0]) if grid else "?",
+        last=seconds_label(grid[-1]) if grid else "?",
         interval=(
-            LEGEND_INTERVAL_FI.format(seconds=_seconds(rules.sample_interval_seconds))
+            LEGEND_INTERVAL_FI.format(
+                seconds=seconds_label(rules.sample_interval_seconds)
+            )
             if rules.sample_interval_seconds is not None
             else ""
         ),
+        died_example=SITE_DIED_FI.strip(" ()").format(died="N"),
+        later=LATER_FI.split(" ", 1)[0].capitalize(),
+        exploded=BOMB_FI["exploded"].capitalize(),
+        defused=BOMB_FI["defused"].split(" ", 1)[1],
         rounds=rules.rounds_per_block,
         arrow=ROUTE_ARROW,
         grenades=", ".join(_grenade(g) for g in rules.grenades),

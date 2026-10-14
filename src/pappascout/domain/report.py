@@ -222,6 +222,8 @@ __all__ = [
     "ShortWay",
     "ShortSite",
     "ShortGroup",
+    "ShortLater",
+    "ShortBomb",
     "ShortGrenadeType",
     "ShortSpot",
     "ShortUtility",
@@ -3109,9 +3111,10 @@ class ShortWay(_Node):
 
 
 class ShortSite(_Node):
-    """A bombsite the team reached -- a player sampled alive on it, or killed
-    on it -- when the first did, by which ways in, and how many of those
-    players died by the round's last sample point."""
+    """A bombsite the team reached within the sample window -- a player
+    sampled alive on it, or killed on it by the round's last sample point --
+    when the first did, by which ways in, and how many of those players died
+    at any moment of the round, on the site or off it."""
 
     site: SiteGroup
     seconds: float = Field(ge=0)
@@ -3141,11 +3144,29 @@ class ShortGroup(_Node):
         return self
 
 
+class ShortLater(_Node):
+    """A bombsite the team was on only **after** the round's last sample
+    point (the lead's A3 of the third review round): one of its players was
+    killed on it, or killed an opponent from it (the kill's attacker area),
+    and ``seconds`` is the first such moment. No way in: the path between
+    the last sample point and the site is not seen."""
+
+    site: SiteGroup
+    seconds: float = Field(ge=0)
+
+
+#: How the round's bomb ended, from the round's win reason (``ROUNDS
+#: .win_reason``): it exploded, or it was defused -- either way it was
+#: planted. The tables hold no plant event, so a planted bomb that neither
+#: exploded nor was defused (the round won by kills) is not seen.
+ShortBomb = Literal["exploded", "defused"]
+
+
 class ShortSpot(_Node):
     """Where CT players stood at the setup's sample point, by his callout,
     counted (the lead's decision A1 of 2026-10-14, second round): a place
-    they were alive at, or -- ``died`` -- the place a death before that
-    moment happened, from the deaths table."""
+    they were alive at, or -- ``died`` -- the place a death at or before
+    that sample point happened, from the deaths table."""
 
     place: RoutePlace
     players: int = Field(ge=1)
@@ -3163,9 +3184,9 @@ class ShortUtility(_Node):
 class ShortRound(_Node):
     """One round of the short report: the line's parts and the picture.
 
-    The T side's line is :attr:`sites`, :attr:`groups` and
-    :attr:`players_without_route`; the CT side's is :attr:`setup`, at
-    :attr:`setup_seconds`. Both carry :attr:`utility`.
+    The T side's line is :attr:`sites`, :attr:`later`, :attr:`bomb`,
+    :attr:`groups` and :attr:`players_without_route`; the CT side's is
+    :attr:`setup`, at :attr:`setup_seconds`. Both carry :attr:`utility`.
 
     ``players_without_route`` counts the scouted team's players with no
     junction path to print who neither reached a site nor died: never
@@ -3189,6 +3210,8 @@ class ShortRound(_Node):
     round_type: RoundType
     won: bool | None
     sites: list[ShortSite]
+    later: list[ShortLater]
+    bomb: ShortBomb | None
     groups: list[ShortGroup]
     players_without_route: int = Field(ge=0)
     setup: list[ShortSpot]

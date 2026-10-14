@@ -14,6 +14,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import re
 from datetime import date, datetime
 from pathlib import Path
@@ -47,13 +48,18 @@ from pappascout.domain.report import (
     ShortUtility,
     ShortWay,
 )
+from pappascout.domain.report import ROUTE_PATTERN_ROUND_TYPES
 from pappascout.domain.short_report import (
     FIRE_AIRBURST_SECONDS,
+    SHORT_GRENADES,
     SHORT_ROUND_TYPES,
+    _rules,
+    map_picture,
     picture_moment,
     short_rounds_for,
 )
 from pappascout.errors import PappascoutError
+from pappascout.render import short_format_digest
 from pappascout.render import view as view_module
 from pappascout.render.short import (
     BLOCK_FI,
@@ -193,7 +199,7 @@ def row(
 
 
 def build(
-    rows, ticks, deaths=(), events=(), *, order=None, callouts=None
+    rows, ticks, deaths=(), events=(), *, order=None, callouts=None, rounds=()
 ) -> list[ShortRound]:
     return short_rounds_for(
         rows,
@@ -203,6 +209,7 @@ def build(
         iter([OWN]),  # a generator, read once (the first review's B10)
         order or {DEMO: 0},
         callouts,
+        rounds=list(rounds),
     )
 
 
@@ -229,7 +236,8 @@ RULES = ShortReportRules(
 def short(**fields: Any) -> ShortRound:
     base: dict[str, Any] = dict(
         map_demo_id=DEMO, round_no=1, side="T", round_type="pistol", won=True,
-        sites=[], groups=[], players_without_route=0, setup=[],
+        sites=[], later=[], bomb=None, groups=[], players_without_route=0,
+        setup=[],
         setup_seconds=None, last_sample_seconds=45.0, utility=[],
         first_death_seconds=None, asked_seconds=12.0, moment_seconds=12.0,
         moment_after_asked=False, players_sampled=10, players_in_round=10,
@@ -324,12 +332,14 @@ def test_a_dead_players_sample_on_the_site_is_no_entry() -> None:
         tick("a", 18.0, "BombsiteA", alive=False)
     ]
     s = one([row("pistol")], ticks)
-    assert s.sites == [] and _line(s).startswith("ei sitellä · ")
+    assert s.sites == [] and _line(s).startswith("ei sitellä 18 s mennessä · ")
 
 
-def test_a_death_on_the_site_any_time_in_the_round_reaches_it() -> None:
-    """The lead's A2-A3 of round 2: the window is the round, and the dead
-    are counted from the deaths table, after the last sample point too."""
+def test_a1_a_death_after_the_last_sample_is_no_site_entry() -> None:
+    """The lead's A1 of round 3: a death on a site after the last sample
+    point gave a false way in (*"B-sitelle 139,8 s: 1 t ramp"*). It is no
+    entry; the player is a group ending at his death, and the site is said
+    as a later site."""
     ticks = (
         path("a", "TSpawn", "Lobby", "Squeaky", "Squeaky", "Squeaky")
         + path("b", "TSpawn", "Lobby", "Squeaky", "BombsiteA", "BombsiteA")
@@ -337,14 +347,18 @@ def test_a_death_on_the_site_any_time_in_the_round_reaches_it() -> None:
     deaths = [own_death("a", 50.0, "BombsiteA"), own_death("b", 60.0, "BombsiteA")]
     s = one([row("pistol")], ticks, deaths=deaths)
     (site,) = s.sites
-    assert (site.site, site.seconds, site.died) == ("A", 15.0, 2)
-    assert _line(s) == "A-sitelle 15 s: 2 Squeaky (2 kuoli)"
+    assert (site.site, site.seconds, site.died) == ("A", 15.0, 1)
+    # A is reached by a sample, so the later death there is no later site.
+    assert s.later == []
+    assert _line(s) == (
+        "A-sitelle 15 s: 1 Squeaky (1 kuoli) · 1 Lobby -> kuoli BombsiteA"
+    )
 
 
 def test_a_player_who_died_after_the_last_sample_reads_kuoli() -> None:
     ticks = path("a", "TSpawn", "Lobby", "Mid", "Mid", "Mid")
     s = one([row("pistol")], ticks, deaths=[own_death("a", 40.0, "Garage")])
-    assert _line(s) == "ei sitellä · 1 Lobby -> kuoli Garage"
+    assert _line(s) == "ei sitellä 18 s mennessä · 1 Lobby -> kuoli Garage"
 
 
 def test_only_the_scouted_teams_deaths_count_in_the_line() -> None:
@@ -533,6 +547,7 @@ def test_the_three_latest_newest_match_first_and_the_half_buy_block() -> None:
     force = [(s.map_demo_id, s.round_no) for s in shorts if s.round_type == "force"]
     assert force == [("new", 4), ("new", 2), ("old", 7)]
     assert [s.round_no for s in shorts if s.round_type == "half"] == [9, 7, 5]
+    assert SHORT_ROUND_TYPES is ROUTE_PATTERN_ROUND_TYPES
     assert set(SHORT_ROUND_TYPES) == {"pistol", "eco", "half", "force", "full"}
     assert BLOCK_FI["half"] == "PUOLIOSTOT"
 
@@ -543,19 +558,27 @@ def test_the_three_latest_newest_match_first_and_the_half_buy_block() -> None:
         (PlayedMap(map_demo_id=DEMO, indexed=True, played_on=date(2026, 9, 20),
                    opponent="<foe & co>"),
          "20.09.2026 · vs &lt;foe &amp; co&gt; · kierros 4 · häviö"),
+        # Undated: the id tells two matches against one opponent apart.
         (PlayedMap(map_demo_id=DEMO, indexed=True, played_on=None,
                    opponent=None),
-         "päivämäärä ei tiedossa · vastustaja ei tiedossa · kierros 4 · häviö"),
+         "päivämäärä ei tiedossa · vastustaja ei tiedossa · demo-1 · "
+         "kierros 4 · häviö"),
+        (PlayedMap(map_demo_id=DEMO, indexed=True, played_on=None,
+                   opponent="foe"),
+         "päivämäärä ei tiedossa · vs foe · demo-1 · kierros 4 · häviö"),
         (PlayedMap(map_demo_id="ANCIENT_vs_<A VERY LONG NAME>", indexed=False,
                    played_on=None, opponent=None),
          "ei otteluindeksissä · ANCIENT_vs_&lt;A VERY LONG NAME&gt; · "
          "kierros 4 · häviö"),
+        # Not on the map's demo list: the id alone, no claim about the index.
+        (None, "demo-1 · kierros 4 · häviö"),
     ],
 )
-def test_the_round_header_is_written_as_the_long_reports_demo_row(
+def test_the_round_header_has_his_date_and_the_id_where_a_date_is_missing(
     entry, expected
 ) -> None:
-    s = short(map_demo_id=entry.map_demo_id, round_no=4, won=False)
+    s = short(map_demo_id=entry.map_demo_id if entry else DEMO, round_no=4,
+              won=False)
     assert _round_meta(s, entry) == expected
 
 
@@ -864,6 +887,7 @@ def test_with_short_rounds_follows_the_reports_own_demo_order(
         ticks=parsed("ticks"),
         events=parsed("events"),
         deaths=parsed("deaths"),
+        rounds=parsed("rounds"),
         callouts=load_callouts(
             load_settings(REAL_SETTINGS, env_files=()).league.map_pool
         ),
@@ -1068,27 +1092,53 @@ def test_the_schema_entry_says_new_fields_with_a_default() -> None:
 
 
 def _private_reads(source: Path, module: str) -> set[str]:
-    """The private names a source reads from ``module``: imported by name,
-    or read as an attribute of the module imported under any alias."""
+    """The private names a source reads from ``module``: imported by name;
+    read as an attribute of the module under any name it is bound to --
+    ``import a.b.c`` (then ``a.b.c._x``), ``import a.b.c as m``, ``from a.b
+    import c``, or a package alias (``from a import b as p``, then
+    ``p.c._x``); or by ``getattr(<the module>, "_x")``."""
     tree = ast.parse(source.read_text(encoding="utf-8"))
-    package, _, leaf = module.rpartition(".")
-    aliases: set[str] = set()
+    bound: dict[str, str] = {}
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module == module:
             names |= {a.name for a in node.names if a.name.startswith("_")}
-        elif isinstance(node, ast.ImportFrom) and node.module == package:
-            aliases |= {a.asname or a.name for a in node.names if a.name == leaf}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            for a in node.names:
+                bound[a.asname or a.name] = f"{node.module}.{a.name}"
         elif isinstance(node, ast.Import):
-            aliases |= {a.asname for a in node.names if a.name == module and a.asname}
+            for a in node.names:
+                if a.asname:
+                    bound[a.asname] = a.name
+                else:
+                    head = a.name.partition(".")[0]
+                    bound[head] = head
+
+    def dotted(node: ast.AST) -> str | None:
+        if isinstance(node, ast.Name):
+            return bound.get(node.id)
+        if isinstance(node, ast.Attribute):
+            outer = dotted(node.value)
+            return None if outer is None else f"{outer}.{node.attr}"
+        return None
+
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and node.value.id in aliases
             and node.attr.startswith("_")
+            and dotted(node.value) == module
         ):
             names.add(node.attr)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and dotted(node.args[0]) == module
+            and isinstance(node.args[1], ast.Constant)
+            and str(node.args[1].value).startswith("_")
+        ):
+            names.add(node.args[1].value)
     return names
 
 
@@ -1118,3 +1168,351 @@ def test_the_short_reports_private_reads_are_the_named_contract(
 
 def test_a_place_is_written_by_the_long_reports_function() -> None:
     assert _place(RoutePlace(area="x<y", flag="coarse")) == "x&lt;y (karkea)"
+
+
+# -- Review round 3: the T line (the lead's A1-A6) --------------------------------
+
+
+def foe_kill(seconds: float, attacker_area: str, *, lineup: str = OWN) -> dict:
+    """An opponent killed by ``lineup``'s player standing in ``attacker_area``."""
+    return {**death("z", seconds), "attacker_lineup_key": lineup,
+            "attacker_area": attacker_area}
+
+
+def round_row(win_reason: str | None) -> dict[str, Any]:
+    return {"map_demo_id": DEMO, "round_no": 1, "win_reason": win_reason}
+
+
+def test_a1_a_death_on_the_site_by_the_last_sample_is_an_entry() -> None:
+    """The window is the route's own (its death step): killed on the site by
+    the last sample point is on the site, and his way in is the junction
+    before the kill. The moment is shown to a tenth (12,34 -> 12,3)."""
+    ticks = path("a", "TSpawn", "Lobby", "Squeaky") + path(
+        "b", "TSpawn", "Lobby", "Mid", "Mid", "Mid")
+    s = one([row("pistol")], ticks, deaths=[own_death("a", 12.34, "BombsiteA")])
+    assert [(x.site, x.seconds) for x in s.sites] == [("A", 12.34)]
+    assert _line(s) == "A-sitelle 12,3 s: 1 Squeaky (1 kuoli) · 1 Lobby -> Mid"
+
+
+def test_a2_no_site_is_said_by_the_rounds_own_last_sample() -> None:
+    ticks = path("a", "TSpawn", "Lobby", "Mid", grid=[6.0, 9.0, 12.0])
+    s = one([row("pistol")], ticks)
+    assert _line(s) == "ei sitellä 12 s mennessä · 1 Lobby -> Mid"
+
+
+def test_a3_after_the_last_sample_a_site_is_said_as_later() -> None:
+    """Killed on B at 40 s and killing from A at 35 s, both after the last
+    sample point (18 s): later sites, earliest first. The opponent killing
+    from a site, and the team's kill from a site by the last sample point,
+    are not."""
+    ticks = path("a", "TSpawn", "Lobby", "Mid", "Mid", "Mid")
+    deaths = [
+        own_death("a", 40.0, "BombsiteB"),
+        foe_kill(35.0, "BombsiteA"),
+        foe_kill(30.0, "BombsiteB", lineup=FOE),
+        foe_kill(18.0, "BombsiteB"),
+    ]
+    s = one([row("pistol")], ticks, deaths=deaths)
+    assert [(x.site, x.seconds) for x in s.later] == [("A", 35.0), ("B", 40.0)]
+    assert _line(s) == (
+        "ei sitellä 18 s mennessä · myöhemmin A-sitellä 35 s · "
+        "myöhemmin B-sitellä 40 s · 1 Lobby -> kuoli BombsiteB"
+    )
+
+
+def test_a3_a_kill_from_a_site_before_the_last_sample_is_not_later() -> None:
+    ticks = path("a", "TSpawn", "Lobby", "Mid", "Mid", "Mid")
+    s = one([row("pistol")], ticks, deaths=[foe_kill(18.0, "BombsiteB")])
+    assert s.later == []
+
+
+@pytest.mark.parametrize(
+    ("side", "reason", "bomb", "text"),
+    [
+        ("T", "bomb_exploded", "exploded", "pommi räjähti"),
+        ("T", "bomb_defused", "defused", "pommi purettiin"),
+        ("T", "t_killed", None, None),
+        ("T", None, None, None),
+        ("CT", "bomb_exploded", None, None),
+    ],
+)
+def test_a3_the_bomb_is_read_from_the_rounds_win_reason(
+    side, reason, bomb, text
+) -> None:
+    ticks = path("a", "TSpawn", "Lobby", "Mid", "Mid", "Mid", side=side)
+    s = one([row("pistol", side=side)], ticks, rounds=[round_row(reason)])
+    assert s.bomb == bomb
+    if text is not None:
+        assert _line(s) == f"ei sitellä 18 s mennessä · {text} · 1 Lobby -> Mid"
+
+
+def test_a4_a_site_player_who_died_off_the_site_counts_as_dead() -> None:
+    """(N kuoli) is the site's players who died at any moment of the round,
+    on the site or off it: here at 40 s, in Garage."""
+    ticks = path("a", "TSpawn", "Lobby", "Squeaky", "BombsiteA", "BombsiteA")
+    s = one([row("pistol")], ticks, deaths=[own_death("a", 40.0, "Garage")])
+    assert _line(s) == "A-sitelle 15 s: 1 Squeaky (1 kuoli)"
+
+
+def test_a5_a_round_with_no_sample_keeps_its_dead() -> None:
+    """No sample point: no path, no no-site part, and the dead still in the
+    line by where they died."""
+    deaths = [own_death("a", 10.0, "Garage"), own_death("b", 20.0, "BombsiteA")]
+    s = one([row("pistol")], [], deaths=deaths)
+    assert s.last_sample_seconds is None and s.sites == [] and s.later == []
+    assert _line(s) == "1 kuoli BombsiteA, 1 kuoli Garage"
+
+
+def test_a4_a6_the_legend_says_whose_deaths_and_when() -> None:
+    legend = _legend(RULES, undated=False)
+    assert "(N kuoli) = sitelle menneistä kuoli kierroksen aikana" in legend
+    assert "T:n kuolemat (kuoli) koko kierrokselta" in legend
+    assert "CT:n kuolemat (kuoli) siihen näytepisteeseen mennessä" in legend
+    assert "Myöhemmin = viimeisen näytepisteen jälkeen" in legend
+    assert "Pommi räjähti / purettiin = kierroksen voittotapa" in legend
+    assert "Kuolemat (kuoli) koko kierrokselta" not in legend
+
+
+def test_the_legend_with_no_sample_grid_says_so() -> None:
+    legend = _legend(
+        RULES.model_copy(
+            update={"sample_seconds": [], "sample_interval_seconds": None}
+        ),
+        undated=False,
+    )
+    assert "Näytepisteet ?-? s;" in legend and " ? s asti" in legend
+
+
+# -- Review round 3: the CT line --------------------------------------------------
+
+
+def test_the_ct_line_needs_a_sample_by_12_s() -> None:
+    ticks = path("a", "CTSpawn", "Heaven", side="CT", grid=[15.0, 18.0])
+    s = one([row("pistol", side="CT")], ticks)
+    assert (s.setup, s.setup_seconds, _line(s)) == ([], None, "")
+
+
+def test_a_ct_killed_exactly_at_the_sample_point_is_dead_there() -> None:
+    ticks = path("a", "CTSpawn", "Heaven", "Heaven", side="CT") + path(
+        "b", "CTSpawn", "Mid", side="CT")
+    deaths = [death("b", 12.0, side="CT", lineup=OWN, area="Mid")]
+    s = one([row("pistol", side="CT")], ticks, deaths=deaths)
+    assert _line(s) == "12 s: 1 Heaven, 1 kuoli Mid"
+
+
+def test_a_dead_cts_alive_sample_at_12_s_does_not_count_him_twice() -> None:
+    """The kill (10 s) is the table's word, whatever the sample says."""
+    ticks = path("a", "CTSpawn", "Mid", "Mid", side="CT")
+    deaths = [death("a", 10.0, side="CT", lineup=OWN, area="Mid")]
+    s = one([row("pistol", side="CT")], ticks, deaths=deaths)
+    assert _line(s) == "12 s: 1 kuoli Mid"
+
+
+def test_a_ct_sampled_dead_at_12_s_with_no_death_row_is_not_standing() -> None:
+    ticks = path("a", "CTSpawn", "Heaven", side="CT") + [
+        tick("a", 12.0, "Mid", side="CT", alive=False)
+    ] + path("b", "CTSpawn", "Ramp", "Ramp", side="CT")
+    s = one([row("pistol", side="CT")], ticks)
+    assert _line(s) == "12 s: 1 Ramp"
+
+
+def test_the_living_spots_come_before_the_dead_whatever_the_count() -> None:
+    ticks = path("a", "CTSpawn", "Heaven", "Heaven", side="CT")
+    deaths = [death(v, 8.0, side="CT", lineup=OWN, area="Mid") for v in "bc"]
+    s = one([row("pistol", side="CT")], ticks, deaths=deaths)
+    assert _line(s) == "12 s: 1 Heaven, 2 kuoli Mid"
+
+
+def test_the_ct_line_names_by_callout_and_split_position(tmp_path: Path) -> None:
+    """Standing in the split site at a part's position names the part; a
+    place with a callout names the callout; a death keeps its place's flag
+    (Mid has no callout) and its position (the part, not the coarse site)."""
+    callouts = _split_site(tmp_path)
+    ticks = (
+        path("a", "CTSpawn", "BombsiteA", "BombsiteA", side="CT", x=2.0, y=-2.0)
+        + path("b", "CTSpawn", "Lobby", "Lobby", side="CT")
+    )
+    deaths = [
+        death("c", 8.0, side="CT", lineup=OWN, area="Mid"),
+        death("d", 9.0, side="CT", lineup=OWN, area="BombsiteA"),
+    ]
+    s = one([row("pistol", side="CT")], ticks, deaths=deaths, callouts=callouts)
+    assert _line(s) == (
+        "12 s: 1 a box, 1 lobby, 1 kuoli Mid (pelin nimi), 1 kuoli a box"
+    )
+
+
+# -- Review round 3: the rules, the picture, the digest ---------------------------
+
+
+def test_the_rules_name_the_short_grenades() -> None:
+    assert SHORT_GRENADES == ("smoke", "molotov", "incendiary")
+    assert _rules([]).grenades == list(SHORT_GRENADES)
+
+
+def _two_splits(tmp_path: Path, second_image: str):
+    split = (
+        "[de_nuke.{area}.split]\n{floor}\n"
+        'image = "{image}"\norigin = [0.0, 0.0]\ncell = [20.0, 10.0]\n'
+        'columns = "ABCD"\nrows = 4\nsource = "t"\n'
+        "[de_nuke.{area}.split.fit]\nsx = 1.0\nsy = 1.0\nbx = 0.0\nby = 0.0\n"
+        '[[de_nuke.{area}.split.parts]]\ncallout = "{name}"\ncells = ["A1a"]\n'
+        'junction = true\njunction_source = "t"\nconfidence = "stated"\n'
+        'source = "t"\n'
+    )
+    entry = 'neighbours = 2\nconfidence = "stated"\nsource = "t"\n'
+    text = "".join(
+        f'[de_nuke.{area}]\ncallout = "{name} site"\ncoarse = true\n'
+        f"junction = false\n{entry}"
+        + split.format(area=area, image=image, name=name, floor=floor)
+        # Two floors, as Nuke's: the loader refuses two images on one floor.
+        for area, image, name, floor in [
+            ("BombsiteA", "a.png", "a box", "zmax = 0.0"),
+            ("BombsiteB", second_image, "b box", "zmin = 0.0"),
+        ]
+    )
+    target = tmp_path / "callouts.toml"
+    target.write_text(text, encoding="utf-8")
+    return load_callouts(["de_nuke"], target)["de_nuke"]
+
+
+def test_map_picture_refuses_two_images_in_one_map(tmp_path: Path) -> None:
+    assert map_picture("de_nuke", _two_splits(tmp_path, "a.png")).image == "a.png"
+    with pytest.raises(PappascoutError, match="de_nuke .* 2 guide images"):
+        map_picture("de_nuke", _two_splits(tmp_path, "b.png"))
+    assert map_picture("de_nuke", None) is None
+
+
+def test_the_format_digest_is_the_modules_normalised_bytes() -> None:
+    """Computed here from the file's own bytes, not by the function's
+    reading of them: a digest of another file, or of nothing, fails."""
+    source = (SRC / "render" / "short.py").read_bytes()
+    expected = hashlib.sha256(source.replace(b"\r\n", b"\n")).hexdigest()
+    assert short_format_digest() == expected
+    assert expected != hashlib.sha256(b"").hexdigest()
+
+
+def test_the_format_digest_is_the_same_for_crlf_and_lf(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import pappascout.render as render_package
+
+    text = b"a = 1\nb = 2\n"
+    digests = []
+    for name, data in (("lf.py", text), ("crlf.py", text.replace(b"\n", b"\r\n"))):
+        target = tmp_path / name
+        target.write_bytes(data)
+        monkeypatch.setattr(render_package, "SHORT_FORMAT_PATH", target)
+        digests.append(short_format_digest())
+    assert digests == [hashlib.sha256(text).hexdigest()] * 2
+
+
+# -- Review round 3: the images and the stage's failure paths ---------------------
+
+
+def test_every_map_with_a_picture_has_its_image_read(tmp_path: Path) -> None:
+    """A map with a picture and no short rounds still has its image read, so
+    the short report never says of it that the image could not be read."""
+    from types import SimpleNamespace
+
+    from pappascout.archive.paths import ArchivePaths
+
+    archive = ArchivePaths(tmp_path)
+    (tmp_path / "callouts").mkdir()
+    (tmp_path / "callouts" / "guide.png").write_bytes(_png())
+    report = SimpleNamespace(maps=[SimpleNamespace(picture=TWO_FLOORS,
+                                                   short_rounds=[])])
+    images, inputs, problems = render_stage.read_guide_images(archive, report)
+    assert list(images) == ["guide.png"] and problems == []
+    assert [i.result_id for i in inputs] == ["callouts/guide.png"]
+
+
+def test_a_decompression_bomb_is_an_image_problem(monkeypatch) -> None:
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    assert "decompression bomb" in (image_problem(_png()) or "").lower()
+
+
+def _only_md_in_the_manifest(archive) -> None:
+    (manifest,) = archive.reports_dir(TEAM).glob("*.manifest.json")
+    assert [o.endswith(".md") for o in Manifest.read(manifest).outputs] == [True]
+
+
+def test_a_failed_short_report_write_is_raised_after_the_manifest(
+    tmp_path: Path, monkeypatch
+) -> None:
+    archive, _ = _built(tmp_path, _png())
+    real = render_stage.atomic_write_text
+    broken = OSError(28, "No space left on device")
+
+    def write(path, text):
+        if str(path).endswith(".html"):
+            raise broken
+        return real(path, text)
+
+    monkeypatch.setattr(render_stage, "atomic_write_text", write)
+    with pytest.raises(PappascoutError, match="could not be written to") as info:
+        render_stage.run(_report_settings(), archive, TEAM)
+    assert info.value.__cause__ is broken
+    assert list(archive.reports_dir(TEAM).glob("*.html")) == []
+    _only_md_in_the_manifest(archive)
+
+
+def test_a_failed_reservation_is_raised_after_the_manifest(
+    tmp_path: Path, monkeypatch
+) -> None:
+    archive, _ = _built(tmp_path, _png())
+    real = os.open
+    denied = PermissionError(13, "Permission denied")
+
+    def reserve(path, *args, **kwargs):
+        if str(path).endswith(".html"):
+            raise denied
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", reserve)
+    with pytest.raises(PappascoutError, match="could not be reserved") as info:
+        render_stage.run(_report_settings(), archive, TEAM)
+    assert info.value.__cause__ is denied
+    _only_md_in_the_manifest(archive)
+
+
+def test_a_failed_manifest_does_not_mask_the_short_reports_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    archive, _ = _built(tmp_path, _png())
+    real = render_stage.atomic_write_text
+
+    def write(path, text):
+        if str(path).endswith(".html"):
+            raise OSError(28, "No space left on device")
+        return real(path, text)
+
+    def manifest_write(self, path):
+        raise OSError(5, "Access is denied")
+
+    monkeypatch.setattr(render_stage, "atomic_write_text", write)
+    monkeypatch.setattr(Manifest, "write", manifest_write)
+    with pytest.raises(PappascoutError) as info:
+        render_stage.run(_report_settings(), archive, TEAM)
+    assert "The short report could not be written to" in str(info.value)
+    assert "The manifest could not be written either" in str(info.value)
+
+
+# -- Review round 3: the contract finder's forms ----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("source", "found"),
+    [
+        ("import pappascout.render.view\nx = pappascout.render.view._x\n", "_x"),
+        ("from pappascout import render as r\nx = r.view._y\n", "_y"),
+        ("from pappascout.render import view\nx = getattr(view, '_z')\n", "_z"),
+        ("import pappascout.render.view as v\nx = getattr(v, '_w', None)\n", "_w"),
+    ],
+)
+def test_the_finder_sees_imports_package_aliases_and_getattr(
+    tmp_path: Path, source: str, found: str
+) -> None:
+    target = tmp_path / "m.py"
+    target.write_text(source + "y = view_other._no\n", encoding="utf-8")
+    assert _private_reads(target, "pappascout.render.view") == {found}
