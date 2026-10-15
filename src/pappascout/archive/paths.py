@@ -94,6 +94,8 @@ PARSED_TABLES: tuple[str, ...] = (
     "lineups",
     "deaths",
     "callouts",
+    "tracks",
+    "bursts",
     "match",
 )
 

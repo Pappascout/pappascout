@@ -315,6 +315,8 @@ REQUIRED_PARSED_TABLES = (
     "deaths",
     "match",
     "callouts",
+    "tracks",
+    "bursts",
 )
 
 

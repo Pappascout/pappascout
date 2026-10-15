@@ -1,9 +1,10 @@
 """``aggregate`` -- the pipeline's third stage: a report from classified rounds.
 
 The stage reads a team's classified rounds from the archive
-(``classified/<team_key>/<map_demo_id>.parquet``) together with all seven of
+(``classified/<team_key>/<map_demo_id>.parquet``) together with all nine of
 the demo's parsed tables (rounds, sample points, events, lineups, deaths, the
-point cloud and the match row, under ``parsed/<map_demo_id>/``) and writes
+point cloud, the match row, and the replay's tracks and bursts, under
+``parsed/<map_demo_id>/``) and writes
 **one file**: ``aggregates/<team_key>/report.json``, which is the
 :class:`~pappascout.domain.report.Report` model as JSON. The demo is not read.
 
@@ -158,6 +159,7 @@ from pappascout.domain.sampling import (
     normalize_area,
 )
 from pappascout.domain.schemas import (
+    BURSTS,
     CALLOUT_CLOUD,
     CLASSIFIED,
     DEATHS,
@@ -166,6 +168,7 @@ from pappascout.domain.schemas import (
     MATCH,
     ROUNDS,
     TICKS,
+    TRACKS,
     Schema,
     validate,
 )
@@ -639,6 +642,8 @@ def _demo_unusable(
         "deaths",
         "match",
         "callouts",
+        "tracks",
+        "bursts",
     ):
         if not archive.resolve(parsed_table(map_demo_id, table)).is_file():
             return (
@@ -705,6 +710,10 @@ def _aggregate(
     lineup_frames: list[pl.DataFrame] = []
     death_frames: list[pl.DataFrame] = []
     round_frames: list[pl.DataFrame] = []
+    # Story 5.2: the replay's tracks and bursts, both teams' -- read for the
+    # short report only, before any lineup filter, as the picture's rows are.
+    track_frames: list[pl.DataFrame] = []
+    burst_frames: list[pl.DataFrame] = []
     # The map's name per demo: an observation or ``None``.
     #
     # THE KEY IS THE **DEMO THAT WAS READ**, NOT THE TABLE'S OWN COLUMN.
@@ -771,6 +780,8 @@ def _aggregate(
         lineup_frames.append(_read_parsed(archive, demo, "lineups", LINEUPS))
         death_frames.append(_read_parsed(archive, demo, "deaths", DEATHS))
         round_frames.append(_read_parsed(archive, demo, "rounds", ROUNDS))
+        track_frames.append(_read_parsed(archive, demo, "tracks", TRACKS))
+        burst_frames.append(_read_parsed(archive, demo, "bursts", BURSTS))
         map_names[demo] = _read_map_name(archive, demo)
         point_clouds[demo] = _read_point_cloud(archive, demo)
 
@@ -904,6 +915,8 @@ def _aggregate(
         # it is the round's, the same on both teams' rows.
         rounds=rounds.to_dicts(),
         callouts=callouts,
+        tracks=pl.concat(track_frames),
+        bursts=pl.concat(burst_frames).to_dicts(),
     )
 
 

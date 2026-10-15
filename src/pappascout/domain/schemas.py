@@ -1,6 +1,6 @@
 """The shared Polars table contracts (AD-2, AD-4, AD-5).
 
-Eight tables, all of which every stage of the pipeline reads and writes:
+Ten tables, all of which every stage of the pipeline reads and writes:
 
 ``ROUNDS``
     ``parsed/<map_demo_id>/rounds.parquet`` -- a long table, **two rows per
@@ -26,6 +26,15 @@ Eight tables, all of which every stage of the pipeline reads and writes:
     stood on the map and which area is at each spot. The detonation's area is
     read from this, and the table is kept so that the derived area can be
     checked against the demo.
+``TRACKS``
+    ``parsed/<map_demo_id>/tracks.parquet`` -- a row per (player, round,
+    track step): every player's position every
+    :data:`~pappascout.domain.sampling.TRACK_STEP_SECONDS` from the round's
+    freeze end to its end (Story 5.2, the replay).
+``BURSTS``
+    ``parsed/<map_demo_id>/bursts.parquet`` -- a row per smoke, fire, HE and
+    flash **burst** the game itself recorded, with its expiry, linked to its
+    trajectory in ``EVENTS`` by ``grenade_no`` (Story 5.2).
 ``MATCH``
     ``parsed/<map_demo_id>/match.parquet`` -- **one row per demo**. The
     match's own observations, at present the map's name from the demo header.
@@ -76,6 +85,8 @@ __all__ = [
     "LINEUPS",
     "DEATHS",
     "CALLOUT_CLOUD",
+    "TRACKS",
+    "BURSTS",
     "MATCH",
     "CLASSIFIED",
     "CLASSIFIED_INPUTS",
@@ -515,6 +526,77 @@ CALLOUT_CLOUD: Schema = {
 }
 
 
+# The track table (Story 5.2): the replay's positions.
+#
+# A ROW PER (player, round, track step), the dead included with is_alive
+# false -- the same rule as TICKS: filtering the dead is a later stage's work
+# (AD-10). The steps are t_s = 0, TRACK_STEP_SECONDS, 2 * TRACK_STEP_SECONDS,
+# ... up to the round's end, and the round's END TICK ITSELF IS THE LAST ROW
+# even when it falls between two steps: the replay runs to the round's end,
+# and the round-ending kill happens on that very tick.
+#
+# CUT FROM THE POINT CLOUD'S READ, not from a read of its own: parse already
+# reads every tick of the whole demo for the cloud, so the tracks cost no
+# demo read. A tick on which demoparser2 returns no row for a player (a
+# pawnless player, Story 2.10) is a missing row, not a null one.
+#
+# The side and the lineup come from the round's own side map, as the events'
+# do -- the cloud's read carries no team (the cloud is the map's, not a
+# team's).
+TRACKS: Schema = {
+    "map_demo_id": pl.Utf8,  # {match_id}-{map_index}, the join key
+    "round_raw": pl.Int32,
+    "round_no": pl.Int32,
+    "player_id": pl.Utf8,
+    "lineup_key": pl.Utf8,
+    "side": _SIDE,
+    "t_s": pl.Float64,  # s -- the time since the round's last freeze end
+    "x": pl.Float32,
+    "y": pl.Float32,
+    "z": pl.Float32,
+    "is_alive": pl.Boolean,
+}
+
+# The burst table (Story 5.2): when a grenade's effect really began and
+# ended, by the game's own events -- smokegrenade_detonate / _expired,
+# inferno_startburn / inferno_expire, hegrenade_detonate,
+# flashbang_detonate.
+#
+# WHY A TABLE OF ITS OWN AND NOT TWO COLUMNS OF EVENTS. EVENTS' detonation row
+# is the trajectory's LAST POINT, which is not the burst: a smoke's trajectory
+# lasts until the smoke is gone (a median 24.5 s after the throw), and a
+# fire's burn has an entity of its own. The link is grenade_no, and it is
+# MEASURED, not assumed (2026-10-15, two demos): the burst event's entityid is
+# never grenade_no (0-1 coincidences per demo), but it is the trajectory's
+# grenade_entity_id inside the trajectory's own window for every smoke, HE
+# and flash (75/75, 58/58, 65/65 and 114/114, 123/123, 121/121, none
+# ambiguous). A fire's inferno_startburn has its own entity (0 matches); it
+# matches the fire trajectory's end by time and place instead (within 2 ticks
+# and 64 units horizontally: 67/68 and 113/115). The thrower, the side, the
+# lineup and the type are therefore EVENTS' and not repeated here.
+#
+# A burst that matches no trajectory is dropped and counted
+# (ParseDiagnostics.bursts_without_grenade).
+BURSTS: Schema = {
+    "map_demo_id": pl.Utf8,  # {match_id}-{map_index}, the join key
+    "round_raw": pl.Int32,
+    "round_no": pl.Int32,
+    # The trajectory in EVENTS; unique in this table, one burst per grenade.
+    "grenade_no": pl.Int32,
+    "burst_t_s": pl.Float64,  # s -- the burst, since the round's freeze end
+    # s -- the expiry: a smoke's smokegrenade_expired (measured 22.0625 s
+    # after its burst, 73/73) and a fire's inferno_expire (0.98-7.03 s).
+    # EQUAL TO burst_t_s for HE and flash, whose effect is instant; NULL when
+    # the game recorded no expiry (the demo ended first).
+    "end_t_s": pl.Float64,
+    # The burst event's own position: a fire burns where it fell, a median
+    # 40-80 units below the trajectory's end when it burst at its fuse.
+    "x": pl.Float32,
+    "y": pl.Float32,
+    "z": pl.Float32,
+}
+
+
 # The match table: one row per demo (Story 2.11).
 #
 # WHY A TABLE OF ITS OWN RATHER THAN A COLUMN. ``ROUNDS``, ``TICKS``,
@@ -626,6 +708,8 @@ SCHEMAS: dict[str, Schema] = {
     "lineups": LINEUPS,
     "deaths": DEATHS,
     "callouts": CALLOUT_CLOUD,
+    "tracks": TRACKS,
+    "bursts": BURSTS,
     "match": MATCH,
     "classified": CLASSIFIED,
 }

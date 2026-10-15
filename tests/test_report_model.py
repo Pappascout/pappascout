@@ -1750,6 +1750,29 @@ SCHEMA_CHANGES: dict[str, list[str]] = _SCHEMA_CHANGES_FILE["versions"]
 MEANING_ONLY: dict[str, str] = _SCHEMA_CHANGES_FILE["meaning_only"]
 
 
+def _with_a_short_round(report: Report) -> Report:
+    """``report`` with a short report of one round carrying a replay, so a
+    path under ``maps[].short_rounds[]`` (23.0.0's) is reachable."""
+    from test_short_report import RULES, short
+
+    from pappascout.domain.report import ShortReplay
+
+    replay = ShortReplay(
+        step_seconds=0.25, end_seconds=0.0, tracks=[], deaths=[], grenades=[]
+    )
+    return Report.model_validate(
+        report.model_copy(
+            update={
+                "short_report": RULES,
+                "maps": [
+                    m.model_copy(update={"short_rounds": [short(replay=replay)]})
+                    for m in report.maps
+                ],
+            }
+        ).model_dump()
+    )
+
+
 def _without_paths(document: dict, paths: list[str]) -> int:
     """Delete each path from ``document`` in place; return how many went.
 
@@ -1766,7 +1789,9 @@ def _without_paths(document: dict, paths: list[str]) -> int:
                 nodes = [
                     item
                     for node in nodes
-                    for item in node.get(segment[:-2], [])
+                    # ``or``: a list the model allows to be ``None``
+                    # (``MapReport.short_rounds``) holds no element either.
+                    for item in node.get(segment[:-2]) or []
                 ]
             else:
                 nodes = [node[segment] for node in nodes if segment in node]
@@ -1888,7 +1913,7 @@ def test_the_schema_version_says_the_structure_changed() -> None:
     # A fixture that reaches the current version's paths: 16.0.0's are on a
     # pistol route's steps, which ``full_report`` carries (15.0.0's were on
     # an anomaly's points, and the fixture here was the anomaly report).
-    current = full_report()
+    current = _with_a_short_round(full_report())
     old_shaped = current.model_dump(mode="json")
     removed = _without_paths(old_shaped, required_now)
     assert removed, (

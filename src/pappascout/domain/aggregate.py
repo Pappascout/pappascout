@@ -2912,6 +2912,9 @@ def _grenades(
         grenades.append(
             {
                 "round": key,
+                # The short report's link to the grenade's burst (Story 5.2,
+                # ``BURSTS.grenade_no``). Read by nothing else.
+                "grenade_no": int(row["grenade_no"]),
                 "grenade_type": str(row["grenade_type"]),
                 "throw_area": row["area"],
                 "t_s": None if row["t_s"] is None else float(row["t_s"]),

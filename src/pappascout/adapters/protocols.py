@@ -21,6 +21,7 @@ import polars as pl
 
 from pappascout.domain.rounds import REQUIRED_COLUMNS as _NUMBERING_COLUMNS
 from pappascout.domain.schemas import (
+    BURSTS,
     CALLOUT_CLOUD,
     DEATHS,
     EVENTS,
@@ -28,6 +29,7 @@ from pappascout.domain.schemas import (
     MATCH,
     ROUNDS,
     TICKS,
+    TRACKS,
 )
 
 __all__ = [
@@ -46,6 +48,8 @@ __all__ = [
     "LINEUPS_ADAPTER_COLUMNS",
     "DEATHS_ADAPTER_COLUMNS",
     "CALLOUTS_ADAPTER_COLUMNS",
+    "TRACKS_ADAPTER_COLUMNS",
+    "BURSTS_ADAPTER_COLUMNS",
     "MATCH_ADAPTER_COLUMNS",
 ]
 
@@ -135,6 +139,17 @@ CALLOUTS_ADAPTER_COLUMNS: tuple[str, ...] = tuple(
     name for name in CALLOUT_CLOUD if name != "map_demo_id"
 )
 
+#: The columns the track and burst tables have **exactly** (Story 5.2).
+#: ``map_demo_id`` is missing for the same reason as in the other tables;
+#: ``round_no`` is ``null`` from the adapter and numbered by ``parse``, as in
+#: the sample points and the events.
+TRACKS_ADAPTER_COLUMNS: tuple[str, ...] = tuple(
+    name for name in TRACKS if name != "map_demo_id"
+)
+BURSTS_ADAPTER_COLUMNS: tuple[str, ...] = tuple(
+    name for name in BURSTS if name != "map_demo_id"
+)
+
 
 #: The columns the match table has **exactly** -- no more and no fewer.
 #:
@@ -186,6 +201,13 @@ class DemoTables:
             a different result, and then the table's row would no longer
             explain the area that is in the table. The field is mandatory for
             the same reason as the ones before it.
+        tracks: The replay's positions (Story 5.2), columns
+            :data:`TRACKS_ADAPTER_COLUMNS`, cut from the point cloud's own
+            read. Mandatory for the same reason as the ones before it.
+        bursts: The grenades' bursts and expiries by the game's own events
+            (Story 5.2), columns :data:`BURSTS_ADAPTER_COLUMNS`. Mandatory
+            for the same reason; an empty table is valid, as an empty event
+            table is.
         match: The match table; its content is described in
             :meth:`DemoParser.parse_demo`. The field is mandatory for the
             same reason as the ones before it: an empty default would let an
@@ -201,6 +223,8 @@ class DemoTables:
     deaths: pl.DataFrame
     callouts: pl.DataFrame
     match: pl.DataFrame
+    tracks: pl.DataFrame
+    bursts: pl.DataFrame
 
 
 @dataclass(frozen=True)
@@ -324,6 +348,11 @@ class ParseDiagnostics:
             after the round that would have told the next round's spawn. The
             reason went away with the method; the number stays, because a late
             detonation is still a phenomenon of its own.
+        bursts_without_grenade: Smoke, fire, HE and flash bursts (Story 5.2)
+            that matched no trajectory of the events table, so they are not in
+            the ``bursts`` table. Expected zero or close to it: measured on two
+            demos, every smoke, HE and flash matched, and 1 of 68 and 2 of 115
+            fires did not.
         grenade_ticks_without_players: **Throw** ticks from which no player
             row at all was obtained. **A fault and not an observation**: the
             thrower's own area could not even be attempted. Detonation ticks
@@ -524,6 +553,7 @@ class ParseDiagnostics:
     grenades_unknown_side: int = 0
     grenades_unknown_type: int = 0
     grenades_fire_type_unresolved: int = 0
+    bursts_without_grenade: int = 0
     grenades_detonating_after_round: int = 0
     grenade_ticks_without_players: int = 0
     grenades_sharing_an_entity_id: int = 0
@@ -564,7 +594,7 @@ class ParseDiagnostics:
 
 @runtime_checkable
 class DemoParser(Protocol):
-    """The port that reads all seven tables out of a demo.
+    """The port that reads all nine tables out of a demo.
 
     An implementation must return the **observed** values as they stand: no
     round-type classification, no loss count, no aggregation, nothing else
@@ -574,7 +604,7 @@ class DemoParser(Protocol):
     **Two operations and not one (Story 3.6).** Reading the header used to be
     the adapter's private step inside a full parse, because nobody needed it
     on its own. The import does: it asks for the map's name before the file is
-    moved into place, and decompressing 230 MB into seven tables is not an
+    moved into place, and decompressing 230 MB into nine tables is not an
     answer to that question. There were three alternatives, and two were
     rejected: calling the private ``_header_map_name`` (it would break the
     layer boundary that ``tests/test_layering.py`` polices, and it would tie

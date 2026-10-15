@@ -84,9 +84,19 @@ def test_map_demo_id_is_match_id_and_zero_based_map_index() -> None:
 
 @pytest.mark.parametrize(
     "table",
-    ["rounds", "ticks", "events", "lineups", "deaths", "callouts", "match"],
+    [
+        "rounds",
+        "ticks",
+        "events",
+        "lineups",
+        "deaths",
+        "callouts",
+        "match",
+        "tracks",
+        "bursts",
+    ],
 )
-def test_parse_writes_exactly_seven_tables(table: str) -> None:
+def test_parse_writes_exactly_nine_tables(table: str) -> None:
     assert table in paths.PARSED_TABLES
     assert str(paths.parsed_table("d", table)).endswith(f"{table}.parquet")
 
@@ -98,7 +108,7 @@ def test_the_parametrised_list_is_the_whole_contract() -> None:
     new table would be added to ``PARSED_TABLES`` but not here -- and its
     path would never be tested. That is exactly what happened to ``deaths``.
     """
-    assert len(paths.PARSED_TABLES) == 7
+    assert len(paths.PARSED_TABLES) == 9
 
 
 def test_unknown_parsed_table_is_rejected() -> None:

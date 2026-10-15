@@ -45,17 +45,27 @@ What the picture draws (his answers of 2026-10-14):
 * every death **at or before** the moment, at the kill's own position (the
   victim's, from the deaths table) -- never a sample's, because a player can
   move for up to 3 s between two samples;
-* every smoke and fire of **either** team at the moment, at the position its
-  trajectory ended (``EVENTS``' detonation row). **A smoke's detonation row
-  is not its burst**: it is the trajectory's last point, and a smoke's
-  projectile lasts until the smoke is gone -- over the archive's 1 778
-  smokes the row comes a median 24.5 s after the throw (10th to 90th
-  percentile 23.0 to 29.1 s), where a flash's comes 1.6 s after it. So a
-  smoke is drawn from its **throw** to that end; it may still have been in
-  the air at the moment, and the legend says so. A fire is drawn from its
-  **landing** for its nominal burn (:data:`FIRE_BURN_SECONDS`) -- unless it
-  burst in the air (:data:`FIRE_AIRBURST_SECONDS`), when it never burned and
-  is in neither the picture nor the line.
+* every smoke and fire of **either** team burning at the moment, **from
+  its burst to its expiry by the game's own events**, at the burst's
+  position (``parse``'s ``BURSTS``, Story 5.2). ``EVENTS``' detonation row
+  is not the burst: it is the trajectory's last point, a median 24.5 s
+  after a smoke's throw. Story 5.1 therefore drew a smoke from its throw
+  and a fire for a nominal 7 s, and dropped every fire whose trajectory
+  ended at its 2.000 s fuse as one that burst in the air and never burned.
+  **That rule was measured false** (2026-10-15, two demos): every such fire
+  has its ``inferno_startburn`` and burns as long as a landed one (a median
+  5.5 s), 40-80 units below the trajectory's end where it fell. A fire with
+  **no** recorded burn is in neither the picture nor the line.
+
+The replay (Story 5.2)
+----------------------
+Each short round carries :class:`~pappascout.domain.report.ShortReplay`:
+both teams' tracks (``parse``'s ``TRACKS``) to **the round's end** -- the
+tracks' last step is the round's end tick -- every death of the round at the
+kill's own moment and position, and every smoke, fire, HE and flash from its
+burst to its expiry, clipped to the end. **The opponent's rows go into the
+replay only**, as into the picture; only the scouted team's tracks carry the
+player id ``render`` names them by.
 
 The line
 --------
@@ -94,8 +104,9 @@ transit and spawn areas under a site and differ from demo to demo, and 19 of
 
 **Both sides**: the team's own smokes and fires (his decision 2: smokes
 and molotovs, flashes dropped) thrown by the last sample point, named by
-where they detonated, in throw order. A detonation's place is always an
-estimate (``EVENTS.area_source``), and one with no place is left out.
+where they detonated, in throw order; a fire only when it burned (above). A
+detonation's place is always an estimate (``EVENTS.area_source``), and one
+with no place is left out.
 """
 
 from __future__ import annotations
@@ -104,6 +115,8 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from math import isfinite
 from typing import Any, get_args
+
+import polars as pl
 
 from pappascout.constants import SITE_AREAS
 from pappascout.domain import sampling
@@ -133,6 +146,9 @@ from pappascout.domain.report import (
     MapPicture,
     PictureFit,
     PictureFloor,
+    ReplayGrenade,
+    ReplayGrenadeType,
+    ReplayTrack,
     Report,
     RoutePlace,
     ShortBomb,
@@ -142,6 +158,7 @@ from pappascout.domain.report import (
     ShortGroup,
     ShortLater,
     ShortPosition,
+    ShortReplay,
     ShortReportRules,
     ShortRound,
     ShortSite,
@@ -157,8 +174,7 @@ __all__ = [
     "PICTURE_SECONDS",
     "PICTURE_BEFORE_DEATH_SECONDS",
     "SHORT_GRENADES",
-    "FIRE_BURN_SECONDS",
-    "FIRE_AIRBURST_SECONDS",
+    "REPLAY_GRENADES",
     "BOMB_WIN_REASONS",
     "picture_moment",
     "map_picture",
@@ -182,19 +198,9 @@ PICTURE_BEFORE_DEATH_SECONDS = 3.0
 #: :data:`~pappascout.domain.report.ShortGrenadeType`, read from it.
 SHORT_GRENADES: tuple[str, ...] = get_args(ShortGrenadeType)
 _FIRES = frozenset({"molotov", "incendiary"})
-#: A fire's nominal burn in seconds: the figure
-#: :func:`~pappascout.domain.aggregate._detonations` states (*"a molotov
-#: burns for seven seconds"*). Nominal, because the archive records no
-#: fire's end.
-FIRE_BURN_SECONDS = 7.0
-#: A fire whose detonation row comes this long after its throw or later
-#: **burst in the air at its fuse** and never burned. Measured 2026-10-14 on
-#: the archive's 1 459 fires: the throw-to-detonation time is continuous up
-#: to 1.984 s and then **296 sit at exactly 2.000 s** (one more at 2.469 s)
-#: -- the fuse, on the 64-tick clock (2.000 = 128/64). The cut is just below
-#: the fuse, so the 26 fires that landed between 1.95 and 1.99 s still burn
-#: (a cut at 1.95 s would take them too): 297 airbursts, not 323.
-FIRE_AIRBURST_SECONDS = 1.99
+#: The grenades the replay draws -- the report model's
+#: :data:`~pappascout.domain.report.ReplayGrenadeType`, read from it.
+REPLAY_GRENADES: tuple[str, ...] = get_args(ReplayGrenadeType)
 #: The round win reasons (``ROUNDS.win_reason``) that say the bomb was
 #: planted, and how it ended. Measured 2026-10-14 over the archive's 724
 #: round rows: ``t_killed`` 278, ``ct_killed`` 270, ``bomb_exploded`` 90,
@@ -317,6 +323,8 @@ def short_rounds_for(
     callouts: MapCallouts | None,
     *,
     rounds: Sequence[Mapping[str, Any]],
+    tracks: pl.DataFrame,
+    bursts: Sequence[Mapping[str, Any]],
 ) -> list[ShortRound]:
     """One map's short rounds: per side (T, CT) and per
     :data:`SHORT_ROUND_TYPES` type, the :data:`SHORT_ROUNDS_PER_BLOCK`
@@ -334,6 +342,10 @@ def short_rounds_for(
             does not place sorts after, by its id.
         callouts: The map's callout table.
         rounds: The map's ``ROUNDS`` rows, for each round's win reason.
+        tracks: The map's ``TRACKS`` rows of **both** teams (Story 5.2), a
+            frame: a map's tracks are hundreds of thousands of rows, and only
+            the shown rounds' are read.
+        bursts: The map's ``BURSTS`` rows (Story 5.2).
     """
     own = tuple(lineup_keys)
     own_set = set(own)
@@ -344,6 +356,16 @@ def short_rounds_for(
         key: row["win_reason"]
         for row in rounds
         if (key := _round_key(row)) is not None
+    }
+    burst_of = {
+        (str(b["map_demo_id"]), int(b["grenade_no"])): b for b in bursts
+    }
+    tracks_by_round = {
+        (str(demo), int(number)): frame
+        for (demo, number), frame in tracks.partition_by(
+            ["map_demo_id", "round_no"], as_dict=True
+        ).items()
+        if number is not None
     }
 
     shorts: list[ShortRound] = []
@@ -378,6 +400,8 @@ def short_rounds_for(
                     events,
                     own_set,
                     callouts,
+                    burst_of,
+                    tracks_by_round.get(key),
                 )
                 for key in outcome
             )
@@ -397,6 +421,8 @@ def _short_round(
     events: Sequence[Mapping[str, Any]],
     own: set[str],
     callouts: MapCallouts | None,
+    burst_of: Mapping[tuple[str, int], Mapping[str, Any]],
+    round_tracks: pl.DataFrame | None,
 ) -> ShortRound:
     uncertain = _uncertain_callouts(callouts)
     time_ticks = [
@@ -427,15 +453,19 @@ def _short_round(
 
     utility: dict[tuple[str, RoutePlace], int] = {}
     burning: list[ShortGrenade] = []
-    for grenade in sorted(
+    grenades = sorted(
         _grenades(events, [key]),
         key=lambda g: (g["t_s"] is None, g["t_s"] or 0.0),
-    ):
+    )
+    for grenade in grenades:
         gtype = grenade["grenade_type"]
         thrown, ended = grenade["t_s"], grenade["detonate_t_s"]
+        burst = burst_of.get((key[0], grenade["grenade_no"]))
         if gtype not in SHORT_GRENADES or thrown is None or ended is None:
             continue
-        if gtype in _FIRES and ended - thrown >= FIRE_AIRBURST_SECONDS:
+        # A fire the game recorded no burn for never burned (the module's
+        # docstring): in neither the line nor the picture.
+        if gtype in _FIRES and burst is None:
             continue
         # The line: the scouted team's own (the grenades' lineup filter),
         # thrown by the last sample point, with a place -- named as the
@@ -456,26 +486,24 @@ def _short_round(
             )
             u_key = (gtype, RoutePlace(area=place.label, flag=place.flag))
             utility[u_key] = utility.get(u_key, 0) + 1
-        # The picture: either team's, at the moment.
-        since, until = (
-            (thrown, ended) if gtype == "smoke" else (ended, ended + FIRE_BURN_SECONDS)
-        )
-        position = grenade["detonate_position"]
+        # The picture: either team's, burning at the moment by the game's
+        # own burst and expiry, at the burst's position.
         if (
-            moment is not None
-            and 0 <= since <= moment < until
+            burst is not None
+            and moment is not None
             and grenade["side"] in ("T", "CT")
-            and position is not None
-            and _finite(*position)
+            and 0 <= burst["burst_t_s"] <= moment
+            and (burst["end_t_s"] is None or moment < burst["end_t_s"])
+            and _finite(burst["x"], burst["y"], burst["z"])
         ):
             burning.append(
                 ShortGrenade(
                     side=grenade["side"],
-                    x=position[0],
-                    y=position[1],
-                    z=position[2],
+                    x=burst["x"],
+                    y=burst["y"],
+                    z=burst["z"],
                     grenade_type=gtype,
-                    seconds=since,
+                    seconds=burst["burst_t_s"],
                 )
             )
 
@@ -526,6 +554,96 @@ def _short_round(
             and _finite(d["victim_x"], d["victim_y"], d["victim_z"])
         ],
         grenades=burning,
+        replay=_replay(round_tracks, timed_deaths, grenades, burst_of, key, own),
+    )
+
+
+def _replay(
+    round_tracks: pl.DataFrame | None,
+    timed_deaths: Sequence[Mapping[str, Any]],
+    grenades: Sequence[Mapping[str, Any]],
+    burst_of: Mapping[tuple[str, int], Mapping[str, Any]],
+    key: RoundKey,
+    own: set[str],
+) -> ShortReplay | None:
+    """The round's replay (the module's docstring), or ``None`` when no
+    track was parsed for it. The end is the tracks' last step: ``parse``
+    makes the round's end tick that step."""
+    if round_tracks is None or round_tracks.is_empty():
+        return None
+    step = sampling.TRACK_STEP_SECONDS
+    end = float(round_tracks["t_s"].max())  # type: ignore[arg-type]
+    tracks = []
+    for (player, side, lineup), rows in sorted(
+        round_tracks.partition_by(
+            ["player_id", "side", "lineup_key"], as_dict=True
+        ).items(),
+        key=lambda item: (str(item[0][1]), str(item[0][0])),
+    ):
+        points: list[tuple[int, int, int] | None] = [None] * (
+            int(-(-end // step)) + 1
+        )
+        for t_s, x, y, z, alive in rows.select(
+            "t_s", "x", "y", "z", "is_alive"
+        ).iter_rows():
+            if alive and _finite(x, y, z):
+                # The steps are exact multiples, so the ceiling is the step's
+                # own index; the round's end tick between two steps takes the
+                # next one.
+                points[int(-(-t_s // step))] = (round(x), round(y), round(z))
+        encoded = ReplayTrack.encode(points)
+        if not encoded:
+            continue
+        mine = lineup in own
+        tracks.append(
+            ReplayTrack(
+                side=side,
+                own=mine,
+                player_id=str(player) if mine else None,
+                points=encoded,
+            )
+        )
+    replay_grenades = []
+    for grenade in grenades:
+        burst = burst_of.get((key[0], grenade["grenade_no"]))
+        if (
+            burst is None
+            or grenade["grenade_type"] not in REPLAY_GRENADES
+            or grenade["side"] not in ("T", "CT")
+            or not 0 <= burst["burst_t_s"] <= end
+            or not _finite(burst["x"], burst["y"], burst["z"])
+        ):
+            continue
+        until = end if burst["end_t_s"] is None else min(end, burst["end_t_s"])
+        replay_grenades.append(
+            ReplayGrenade(
+                side=grenade["side"],
+                x=burst["x"],
+                y=burst["y"],
+                z=burst["z"],
+                grenade_type=grenade["grenade_type"],
+                seconds=burst["burst_t_s"],
+                until_seconds=until,
+            )
+        )
+    return ShortReplay(
+        step_seconds=step,
+        end_seconds=end,
+        tracks=tracks,
+        deaths=[
+            ShortDeath(
+                side=d["victim_side"],
+                x=d["victim_x"],
+                y=d["victim_y"],
+                z=d["victim_z"],
+                seconds=float(d["t_s"]),
+            )
+            for d in timed_deaths
+            if d["t_s"] <= end
+            and d["victim_side"] in ("T", "CT")
+            and _finite(d["victim_x"], d["victim_y"], d["victim_z"])
+        ],
+        grenades=replay_grenades,
     )
 
 
@@ -720,10 +838,9 @@ def _rules(ticks: Sequence[Mapping[str, Any]]) -> ShortReportRules:
         grenades=list(SHORT_GRENADES),
         picture_seconds=PICTURE_SECONDS,
         before_death_seconds=PICTURE_BEFORE_DEATH_SECONDS,
-        fire_burn_seconds=FIRE_BURN_SECONDS,
-        fire_airburst_seconds=FIRE_AIRBURST_SECONDS,
         sample_seconds=grid,
         sample_interval_seconds=steps.pop() if len(steps) == 1 else None,
+        track_seconds=sampling.TRACK_STEP_SECONDS,
     )
 
 
@@ -736,6 +853,8 @@ def with_short_rounds(
     deaths: Sequence[Mapping[str, Any]],
     rounds: Sequence[Mapping[str, Any]],
     callouts: Mapping[str, MapCallouts],
+    tracks: pl.DataFrame,
+    bursts: Sequence[Mapping[str, Any]],
 ) -> Report:
     """The report with every map's short rounds, its picture and the rules
     filled in: the **second builder** (the module's docstring).
@@ -755,6 +874,7 @@ def with_short_rounds(
             ("events", events),
             ("deaths", deaths),
             ("rounds", rounds),
+            ("bursts", bursts),
         )
     }
     maps = []
@@ -777,6 +897,8 @@ def with_short_rounds(
                         demo_order_of(map_report.played_maps),
                         map_callouts,
                         rounds=of_map["rounds"],
+                        tracks=tracks.filter(pl.col("map_demo_id").is_in(demos)),
+                        bursts=of_map["bursts"],
                     ),
                     "picture": map_picture(map_report.map_name, map_callouts),
                 }

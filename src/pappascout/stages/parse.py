@@ -1,9 +1,10 @@
-"""``parse`` -- the pipeline's first stage: seven tables out of a demo.
+"""``parse`` -- the pipeline's first stage: nine tables out of a demo.
 
 The stage reads one demo from behind the port and writes into the archive
 ``parsed/<map_demo_id>/rounds.parquet``, ``.../ticks.parquet``,
 ``.../events.parquet``, ``.../lineups.parquet``, ``.../deaths.parquet``,
-``.../callouts.parquet``, ``.../match.parquet`` and their shared manifest.
+``.../callouts.parquet``, ``.../match.parquet``, ``.../tracks.parquet``,
+``.../bursts.parquet`` and their shared manifest.
 
 ``rounds`` is two rows for every **played** round, one for each team, and
 every value is *observed* from the demo: money and equipment value at the end
@@ -49,6 +50,16 @@ as with the ``ROUNDS.buy_end_tick`` column -- a measurement is not presented
 without the thing it was read from. An empty point cloud is a valid result:
 every detonation area is then ``null``, the run does not fail, and the reason
 is given in the run's summary.
+
+``tracks`` (Story 5.2) is a row per (player, round, track step): every
+player's position four times a second from the round's freeze end to its
+end, for the short report's replay. It is cut from the point cloud's read,
+so it costs no read of its own, and it is numbered like the sample points.
+
+``bursts`` (Story 5.2) is a row per smoke, fire, HE and flash burst the game
+itself recorded, with its expiry, linked to its trajectory in ``events`` by
+``grenade_no``. An empty burst table is a valid result, as an empty event
+table is.
 
 ``match`` is **one row**: the match's own observations, at present the map
 name from the demo's header (``parse_header``). The map is a property of the
@@ -171,6 +182,8 @@ from pappascout.adapters.protocols import (
     MATCH_ADAPTER_COLUMNS,
     ROUNDS_ADAPTER_COLUMNS,
     TICKS_ADAPTER_COLUMNS,
+    TRACKS_ADAPTER_COLUMNS,
+    BURSTS_ADAPTER_COLUMNS,
     DemoParser,
     DemoTables,
 )
@@ -191,10 +204,11 @@ from pappascout.archive.paths import (
 from pappascout.constants import weapon_classification_digest
 from pappascout.domain.models import ParseSettings
 from pappascout.domain.rounds import check_win_reasons, mark_played_rounds
-from pappascout.domain.sampling import FIRST_CONTACT_SAMPLE
+from pappascout.domain.sampling import FIRST_CONTACT_SAMPLE, TRACK_STEP_SECONDS
 from pappascout.domain.schemas import (
     ARMED_COLUMN,
     ARMORED_COLUMN,
+    BURSTS,
     CALLOUT_CLOUD,
     DEATHS,
     EVENTS,
@@ -202,6 +216,7 @@ from pappascout.domain.schemas import (
     MATCH,
     ROUNDS,
     TICKS,
+    TRACKS,
     validate,
 )
 from pappascout.domain.utility import DETONATE, THROWN
@@ -216,6 +231,8 @@ __all__ = [
     "LINEUPS_TABLE",
     "DEATHS_TABLE",
     "CALLOUTS_TABLE",
+    "TRACKS_TABLE",
+    "BURSTS_TABLE",
     "TOOLS",
     "run",
     "resolve_demo",
@@ -227,7 +244,7 @@ __all__ = [
 class _ParsedTables:
     """One demo's finished, checked tables and their drop counts.
 
-    A dataclass and not a tuple: the return value holds seven frames and
+    A dataclass and not a tuple: the return value holds nine frames and
     three bare integers, and two adjacent ``int`` values can be swapped with
     each other without any type check noticing. The same pattern as with
     :class:`~pappascout.adapters.protocols.DemoTables` and the adapter's
@@ -248,6 +265,8 @@ class _ParsedTables:
     deaths: pl.DataFrame
     callouts: pl.DataFrame
     match: pl.DataFrame
+    tracks: pl.DataFrame
+    bursts: pl.DataFrame
     skipped_rounds: int
     unnumbered_utility: int
     unnumbered_deaths: int
@@ -261,6 +280,8 @@ LINEUPS_TABLE = "lineups"
 DEATHS_TABLE = "deaths"
 CALLOUTS_TABLE = "callouts"
 MATCH_TABLE = "match"
+TRACKS_TABLE = "tracks"
+BURSTS_TABLE = "bursts"
 
 #: The tools whose version changes this stage's result (the manifest module's
 #: rule). Pappascout's own version is not recorded: a patch release must not
@@ -420,6 +441,9 @@ def _params_hash(settings: ParseSettings) -> str:
         {
             "parse": settings.model_dump(mode="json"),
             "weapon_classification": weapon_classification_digest(),
+            # Story 5.2: the replay's step is the domain's constant, not a
+            # setting, so it is hashed here or a change would not reparse.
+            "track_step_seconds": TRACK_STEP_SECONDS,
         }
     )
 
@@ -767,6 +791,8 @@ def _stats(
     callouts: pl.DataFrame,
     match: pl.DataFrame,
     skipped_rounds: int = 0,
+    tracks: pl.DataFrame | None = None,
+    bursts: pl.DataFrame | None = None,
 ) -> dict[str, object]:
     """The numbers shown to the user, from the finished tables."""
     stats = _round_stats(df, skipped_rounds)
@@ -776,7 +802,17 @@ def _stats(
     stats.update(_death_stats(deaths))
     stats.update(_callout_stats(callouts))
     stats.update(_match_stats(match))
+    if tracks is not None:
+        stats.update(_replay_stats(tracks, "track_rows"))
+    if bursts is not None:
+        stats.update(_replay_stats(bursts, "bursts"))
     return stats
+
+
+def _replay_stats(table: pl.DataFrame, key: str) -> dict[str, object]:
+    """Story 5.2's tables, counted: the track rows and the bursts. Readable
+    from the finished table, so a skipped run gives them too."""
+    return {key: table.height}
 
 
 def _match_stats(match: pl.DataFrame) -> dict[str, object]:
@@ -1070,6 +1106,8 @@ def _schema_is_current(
     deaths_abs: Path,
     callouts_abs: Path,
     match_abs: Path,
+    tracks_abs: Path,
+    bursts_abs: Path,
 ) -> bool:
     """Do the archive's finished tables still match the contract in force.
 
@@ -1105,6 +1143,8 @@ def _schema_is_current(
         (deaths_abs, DEATHS, DEATHS_TABLE),
         (callouts_abs, CALLOUT_CLOUD, CALLOUTS_TABLE),
         (match_abs, MATCH, MATCH_TABLE),
+        (tracks_abs, TRACKS, TRACKS_TABLE),
+        (bursts_abs, BURSTS, BURSTS_TABLE),
     ):
         df = _read_table(path)
         if isinstance(df, str):
@@ -1124,6 +1164,8 @@ def _existing_stats(
     deaths_abs: Path,
     callouts_abs: Path,
     match_abs: Path,
+    tracks_abs: Path,
+    bursts_abs: Path,
 ) -> dict[str, object]:
     """Numbers for a skipped run: read the finished tables, do not parse.
 
@@ -1142,6 +1184,8 @@ def _existing_stats(
     deaths = _read_table(deaths_abs)
     callouts = _read_table(callouts_abs)
     match = _read_table(match_abs)
+    tracks = _read_table(tracks_abs)
+    bursts = _read_table(bursts_abs)
 
     # The rounds and sample-point tables are the stage's core result. If
     # **neither** opens, the whole result is unreadable and no partial summary
@@ -1179,6 +1223,11 @@ def _existing_stats(
         stats["match_unreadable"] = match
     else:
         stats.update(_match_stats(match))
+    for table, name, key in ((tracks, "tracks", "track_rows"), (bursts, "bursts", "bursts")):
+        if isinstance(table, str):
+            stats[f"{name}_unreadable"] = table
+        else:
+            stats.update(_replay_stats(table, key))
     return stats
 
 
@@ -1191,7 +1240,7 @@ def run(
     demo_path: Path | None = None,
     force: bool = False,
 ) -> StageResult:
-    """Parse one demo into seven tables.
+    """Parse one demo into nine tables.
 
     Args:
         settings: The ``[parse]`` section -- the only section this stage sees.
@@ -1229,6 +1278,8 @@ def run(
     deaths_rel = parsed_table(map_demo_id, DEATHS_TABLE)
     callouts_rel = parsed_table(map_demo_id, CALLOUTS_TABLE)
     match_rel = parsed_table(map_demo_id, MATCH_TABLE)
+    tracks_rel = parsed_table(map_demo_id, TRACKS_TABLE)
+    bursts_rel = parsed_table(map_demo_id, BURSTS_TABLE)
     manifest_rel = parsed_manifest(map_demo_id)
     table_abs = archive.resolve(table_rel)
     ticks_abs = archive.resolve(ticks_rel)
@@ -1237,6 +1288,8 @@ def run(
     deaths_abs = archive.resolve(deaths_rel)
     callouts_abs = archive.resolve(callouts_rel)
     match_abs = archive.resolve(match_rel)
+    tracks_abs = archive.resolve(tracks_rel)
+    bursts_abs = archive.resolve(bursts_rel)
     manifest_abs = archive.resolve(manifest_rel)
 
     result_id = str(PurePosixPath("parsed") / map_demo_id)
@@ -1262,6 +1315,8 @@ def run(
         (deaths_rel, deaths_abs),
         (callouts_rel, callouts_abs),
         (match_rel, match_abs),
+        (tracks_rel, tracks_abs),
+        (bursts_rel, bursts_abs),
     )
 
     existing = Manifest.read_if_exists(manifest_abs)
@@ -1285,6 +1340,8 @@ def run(
             deaths_abs,
             callouts_abs,
             match_abs,
+            tracks_abs,
+            bursts_abs,
         )
     ):
         return StageResult(
@@ -1307,6 +1364,8 @@ def run(
                 deaths_abs,
                 callouts_abs,
                 match_abs,
+                tracks_abs,
+                bursts_abs,
             ),
         )
 
@@ -1326,6 +1385,8 @@ def run(
                 (deaths_abs, parsed.deaths),
                 (callouts_abs, parsed.callouts),
                 (match_abs, parsed.match),
+                (tracks_abs, parsed.tracks),
+                (bursts_abs, parsed.bursts),
             )
         )
     except _RECORDED_ERRORS as exc:
@@ -1340,6 +1401,8 @@ def run(
                 deaths_abs,
                 callouts_abs,
                 match_abs,
+                tracks_abs,
+                bursts_abs,
             ),
             existing=existing,
             result_id=result_id,
@@ -1369,6 +1432,8 @@ def run(
             str(deaths_rel),
             str(callouts_rel),
             str(match_rel),
+            str(tracks_rel),
+            str(bursts_rel),
         ),
     ).write(manifest_abs)
 
@@ -1381,6 +1446,8 @@ def run(
         parsed.callouts,
         parsed.match,
         parsed.skipped_rounds,
+        parsed.tracks,
+        parsed.bursts,
     )
     # The buy-window numbers are computed **from the finished table**, so that
     # the knife round is not among them; see _buy_window_stats.
@@ -1479,6 +1546,7 @@ def run(
             "grenades_detonating_after_round",
             "grenade_ticks_without_players",
             "grenades_sharing_an_entity_id",
+            "bursts_without_grenade",
             "callout_cloud_rows_read",
         ):
             stats[name] = getattr(diagnostics, name, 0)
@@ -1512,6 +1580,8 @@ def run(
             deaths_rel,
             callouts_rel,
             match_rel,
+            tracks_rel,
+            bursts_rel,
         ),
         manifest_path=manifest_rel,
         duration_s=time.perf_counter() - started,
@@ -1588,6 +1658,12 @@ def _parse_tables(
         MATCH_ADAPTER_COLUMNS,
         "match table",
         "MATCH_ADAPTER_COLUMNS",
+    )
+    _check_port_columns(
+        tables.tracks, TRACKS_ADAPTER_COLUMNS, "track table", "TRACKS_ADAPTER_COLUMNS"
+    )
+    _check_port_columns(
+        tables.bursts, BURSTS_ADAPTER_COLUMNS, "burst table", "BURSTS_ADAPTER_COLUMNS"
     )
 
     numbered = mark_played_rounds(tables.rounds)
@@ -1686,6 +1762,20 @@ def _parse_tables(
             + _death_drop_reasons(parser, unnumbered_deaths)
         )
 
+    # Story 5.2. The tracks and the bursts are numbered as the sample points
+    # and the events are, so every table agrees on which round was played.
+    # A burst table with a grenade the events table does not hold would be a
+    # replay mark with no thrower, side or type: refused.
+    tracks = _number_rows(tables.tracks, numbered, map_demo_id, TRACKS).sort(
+        "round_no", "t_s", "side", "player_id"
+    )
+    validate(tracks, TRACKS, TRACKS_TABLE)
+    bursts = _number_rows(tables.bursts, numbered, map_demo_id, BURSTS).sort(
+        "round_no", "grenade_no"
+    )
+    validate(bursts, BURSTS, BURSTS_TABLE)
+    _check_bursts_have_grenades(bursts, events)
+
     return _ParsedTables(
         rounds=df,
         ticks=ticks,
@@ -1694,6 +1784,8 @@ def _parse_tables(
         deaths=deaths,
         callouts=callouts,
         match=match,
+        tracks=tracks,
+        bursts=bursts,
         skipped_rounds=skipped_rounds,
         unnumbered_utility=unnumbered,
         unnumbered_deaths=unnumbered_deaths,
@@ -1874,19 +1966,8 @@ def _number_deaths(
         ``(the table, the deaths dropped)``. The latter is reported, because a
         silent drop would look like a demo that held fewer deaths.
     """
-    numbers = (
-        numbered.select("round_raw", "round_no")
-        .unique(subset=["round_raw"], keep="first")
-        .filter(pl.col("round_no").is_not_null())
-    )
-    joined = (
-        deaths.drop("round_no")
-        .join(numbers, on="round_raw", how="inner")
-        .select(
-            pl.lit(map_demo_id, dtype=pl.Utf8).alias("map_demo_id"),
-            *[pl.col(name) for name in DEATHS if name != "map_demo_id"],
-        )
-        .sort("round_no", "t_s", "victim_id", nulls_last=True)
+    joined = _number_rows(deaths, numbered, map_demo_id, DEATHS).sort(
+        "round_no", "t_s", "victim_id", nulls_last=True
     )
     return joined, int(deaths.height - joined.height)
 
@@ -2106,21 +2187,57 @@ def _number_ticks(
     knife-round rows therefore go only here, by the same decision as from the
     rounds table, so the tables cannot disagree about which round was played.
     """
+    return _number_rows(ticks, numbered, map_demo_id, TICKS).sort(
+        "round_no", "sample_t_s", "sample_kind", "side", "player_id"
+    )
+
+
+def _number_rows(
+    frame: pl.DataFrame, numbered: pl.DataFrame, map_demo_id: str, schema: dict
+) -> pl.DataFrame:
+    """Join ``round_no`` to an adapter table and drop the unnumbered rounds:
+    the one join the sample points, the events, the tracks and the bursts
+    are numbered by, so no table disagrees about which round was played."""
     numbers = (
         numbered.select("round_raw", "round_no")
         .unique(subset=["round_raw"], keep="first")
         .filter(pl.col("round_no").is_not_null())
     )
-    joined = (
-        ticks.drop("round_no")
+    return (
+        frame.drop("round_no")
         .join(numbers, on="round_raw", how="inner")
         .select(
             pl.lit(map_demo_id, dtype=pl.Utf8).alias("map_demo_id"),
-            *[pl.col(name) for name in TICKS if name != "map_demo_id"],
+            *[pl.col(name) for name in schema if name != "map_demo_id"],
         )
-        .sort("round_no", "sample_t_s", "sample_kind", "side", "player_id")
     )
-    return joined
+
+
+def _check_bursts_have_grenades(bursts: pl.DataFrame, events: pl.DataFrame) -> None:
+    """Every burst names a grenade of the events table, once.
+
+    The adapter matches each burst to a trajectory and gives a trajectory
+    one burst; this holds the finished tables to it, after the numbering
+    dropped the warm-up's rows from both.
+
+    Raises:
+        ParseError: If a burst names a grenade the events do not hold, or two
+            bursts name one grenade.
+    """
+    if bursts.is_empty():
+        return
+    known = set(events["grenade_no"].to_list())
+    strays = sorted(set(bursts["grenade_no"].to_list()) - known)
+    twice = bursts.height - bursts["grenade_no"].n_unique()
+    if strays or twice:
+        raise ParseError(
+            f"The burst table names {len(strays)} grenades the events table "
+            f"does not hold (for example {strays[:3]}), and {twice} grenades "
+            "twice.\n"
+            "A burst is matched to a trajectory of the events table, so this "
+            "is the adapter's fault: the replay would draw a grenade with no "
+            "thrower, side or type, or one grenade twice. Report the demo."
+        )
 
 
 def _number_events(
@@ -2150,19 +2267,8 @@ def _number_events(
         reason that utility must not disappear silently -- and this must not
         be an exception.
     """
-    numbers = (
-        numbered.select("round_raw", "round_no")
-        .unique(subset=["round_raw"], keep="first")
-        .filter(pl.col("round_no").is_not_null())
-    )
-    joined = (
-        events.drop("round_no")
-        .join(numbers, on="round_raw", how="inner")
-        .select(
-            pl.lit(map_demo_id, dtype=pl.Utf8).alias("map_demo_id"),
-            *[pl.col(name) for name in EVENTS if name != "map_demo_id"],
-        )
-        .sort("round_no", "grenade_no", "event_kind", "t_s")
+    joined = _number_rows(events, numbered, map_demo_id, EVENTS).sort(
+        "round_no", "grenade_no", "event_kind", "t_s"
     )
     before = int(events.filter(pl.col("event_kind") == THROWN).height)
     after = int(joined.filter(pl.col("event_kind") == THROWN).height)

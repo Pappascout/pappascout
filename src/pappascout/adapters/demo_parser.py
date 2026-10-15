@@ -1,4 +1,4 @@
-"""The demoparser2 implementation of all seven parse tables (AD-8).
+"""The demoparser2 implementation of all nine parse tables (AD-8).
 
 **This is the only module where the game's prop names appear.** The stage sees
 only the :class:`~pappascout.adapters.protocols.DemoParser` port, so replacing
@@ -348,6 +348,16 @@ peak per demo. There is no switch: a conditional cloud would make
 skip rule (every expected output in place) would turn from predictable into
 unpredictable.
 
+**The replay's tracks come from the same read (Story 5.2).** Every player's
+position four times a second, from each round's freeze end to its end tick,
+is cut out of this frame before it is reduced to the grid
+(:meth:`Demoparser2Adapter._build_tracks_frame`), so the replay costs no read
+of its own. Its grenades' windows are six light event reads
+(:data:`BURST_EVENTS`), matched to the trajectories the events table already
+holds. Measured on the archive's 17 demos: 6.6 MB of tracks and 0.2 MB of
+bursts in all, and about 5 s more per demo (22.0 s against 17.2 s, one demo,
+warm).
+
 **The threshold stays.** "The nearest cell is always found" is not coverage:
 the measured maximum distance is 1,074 units, and without a threshold the
 report would claim an area for a detonation that happened far from everything
@@ -429,14 +439,17 @@ from pappascout.adapters.protocols import (
     EVENTS_ADAPTER_COLUMNS,
     LINEUPS_ADAPTER_COLUMNS,
     MATCH_ADAPTER_COLUMNS,
+    BURSTS_ADAPTER_COLUMNS,
     ROUNDS_ADAPTER_COLUMNS,
     TICKS_ADAPTER_COLUMNS,
+    TRACKS_ADAPTER_COLUMNS,
     DemoTables,
     ParseDiagnostics,
 )
 from pappascout.constants import ARMING_WEAPONS, KNOWN_INVENTORY_ITEMS
 from pappascout.domain.sampling import (
     FIRST_CONTACT_SAMPLE,
+    TRACK_STEP_SECONDS,
     DamageEvent,
     RoundBounds,
     SamplePoint,
@@ -447,6 +460,7 @@ from pappascout.domain.sampling import (
 from pappascout.domain.schemas import (
     ARMED_COLUMN,
     ARMORED_COLUMN,
+    BURSTS,
     CALLOUT_CLOUD,
     DEATHS,
     EVENTS,
@@ -455,6 +469,7 @@ from pappascout.domain.schemas import (
     MONEY_DISTRIBUTION_COLUMN,
     ROUNDS,
     TICKS,
+    TRACKS,
 )
 from pappascout.domain.utility import (
     DETONATE,
@@ -650,6 +665,28 @@ FIRE_ITEM_TYPES: dict[str, str] = {
 
 #: ``m_iTeamNum`` -> side. 0 and 1 are spectator and unassigned, not teams.
 TEAM_SIDES: dict[int, str] = {2: "T", 3: "CT"}
+
+#: The game's burst events (Story 5.2): event -> (its expiry event, or
+#: ``None`` for an instant effect; the ``EVENTS`` grenade types it bursts).
+#: The fire's types are :data:`FIRE_ITEM_TYPES`' -- an unresolved fire stays
+#: ``molotov`` (:func:`_name_fire_grenades`).
+BURST_EVENTS: dict[str, tuple[str | None, frozenset[str]]] = {
+    "smokegrenade_detonate": ("smokegrenade_expired", frozenset({"smoke"})),
+    "inferno_startburn": ("inferno_expire", frozenset(FIRE_ITEM_TYPES.values())),
+    "hegrenade_detonate": (None, frozenset({"he"})),
+    "flashbang_detonate": (None, frozenset({"flashbang"})),
+}
+#: The fire's burn has an entity of its own, so it is matched to its
+#: trajectory by time and place: the trajectory's last point within this
+#: many ticks of the burn ...
+#:
+#: Measured 2026-10-15 on two demos (183 burns): the burn is 0 or 1 tick
+#: after the trajectory's end, never more (``-1`` once).
+BURST_MATCH_TICKS = 2
+#: ... and this many units of it horizontally. Measured on the same burns:
+#: a median 3.4-4.4 units, the 95th percentile 25. The height is not compared:
+#: a fire that burst at its fuse burns where it fell, 40-80 units lower.
+FIRE_MATCH_UNITS = 64.0
 
 #: The columns the ``player_hurt`` and ``player_death`` events must have. Both
 #: offer all four in demoparser2 0.42.0.
@@ -907,6 +944,21 @@ class _UtilityCounts:
     throwers_without_row: int = 0
 
 
+
+@dataclass
+class _Trajectory:
+    """One grenade of the events table with its ticks (Story 5.2): what
+    :meth:`Demoparser2Adapter._build_bursts_frame` matches a burst to."""
+
+    grenade_no: int
+    entity_id: int
+    grenade_type: str
+    segment: int
+    throw_tick: int | None = None
+    end_tick: int | None = None
+    end_x: float | None = None
+    end_y: float | None = None
+
 @dataclass(frozen=True)
 class _CloudCounts:
     """Point cloud observations that do not fit the ``CALLOUT_CLOUD`` contract.
@@ -1158,95 +1210,6 @@ class Demoparser2Adapter:
             self._header_missing_reason = None
             return self._header_map_name(parser, path)
 
-    def read_tracks(
-        self, path: Path, freeze_end_ticks: Sequence[int], step_ticks: int
-    ) -> tuple[pl.DataFrame, pl.DataFrame]:
-        """Story 5.2 PROTOTYPE: every player's position every ``step_ticks``
-        ticks from each given freeze end to its round's end, and every smoke
-        and fire with its exact window.
-
-        Returns ``(tracks, utility)``. ``tracks`` is a row per (tick, player):
-        ``freeze_end_tick``, ``tick``, ``player_id``, ``x``, ``y``, ``z``,
-        ``alive``. ``utility`` is a row per smoke or fire: ``kind``
-        (``smoke`` / ``fire``), ``start_tick``, ``end_tick``, ``player_id``,
-        ``x``, ``y``, ``z`` -- the burst and the expiry the game itself
-        records (``smokegrenade_detonate`` / ``_expired``,
-        ``inferno_startburn`` / ``_expire``), paired by entity id.
-        """
-        # ponytail: a prototype read beside parse; phase 2 decides whether it
-        # moves into _parse (the cloud read already holds every tick).
-        path = Path(path)
-        with readable_demo(path) as demo_path:
-            parser = self._open(demo_path, path)
-            ends = [e["tick"] for e in self._round_ends(parser, path)]
-            wanted: list[int] = []
-            owner: dict[int, int] = {}
-            for start in freeze_end_ticks:
-                end = min((e for e in ends if e > start), default=None)
-                if end is None:
-                    continue
-                for tick in range(start, end + 1, step_ticks):
-                    wanted.append(tick)
-                    owner[tick] = start
-            frame = parser.parse_ticks([_X, _Y, _Z, _LIFE_STATE], ticks=wanted)
-            tracks = pl.from_pandas(
-                frame[["tick", "steamid", _X, _Y, _Z, _LIFE_STATE]]
-            ).select(
-                pl.col("tick")
-                .replace_strict(owner, return_dtype=pl.Int64)
-                .alias("freeze_end_tick"),
-                pl.col("tick"),
-                pl.col("steamid").cast(pl.Utf8).alias("player_id"),
-                pl.col(_X).alias("x"),
-                pl.col(_Y).alias("y"),
-                pl.col(_Z).alias("z"),
-                (pl.col(_LIFE_STATE) == _ALIVE).alias("alive"),
-            )
-            utility = []
-            for kind, begin, finish in (
-                ("smoke", "smokegrenade_detonate", "smokegrenade_expired"),
-                ("fire", "inferno_startburn", "inferno_expire"),
-            ):
-                starts = self._event(parser, begin, path)
-                stops = self._event(parser, finish, path)
-                if starts is None:
-                    continue
-                stop_by_entity: dict[int, list[int]] = defaultdict(list)
-                for row in [] if stops is None else stops.to_dict("records"):
-                    stop_by_entity[int(row["entityid"])].append(int(row["tick"]))
-                for row in starts.to_dict("records"):
-                    tick = int(row["tick"])
-                    utility.append(
-                        {
-                            "kind": kind,
-                            "start_tick": tick,
-                            "end_tick": min(
-                                (
-                                    t
-                                    for t in stop_by_entity[int(row["entityid"])]
-                                    if t > tick
-                                ),
-                                default=None,
-                            ),
-                            "player_id": _as_str(row.get("user_steamid")),
-                            "x": _as_float(row.get("x")),
-                            "y": _as_float(row.get("y")),
-                            "z": _as_float(row.get("z")),
-                        }
-                    )
-        return tracks, pl.DataFrame(
-            utility,
-            schema={
-                "kind": pl.Utf8,
-                "start_tick": pl.Int64,
-                "end_tick": pl.Int64,
-                "player_id": pl.Utf8,
-                "x": pl.Float64,
-                "y": pl.Float64,
-                "z": pl.Float64,
-            },
-        )
-
     def parse_demo(
         self, path: Path, sample_seconds: Sequence[float]
     ) -> DemoTables:
@@ -1343,8 +1306,18 @@ class Demoparser2Adapter:
         # The point cloud before the events table: it is the source of the
         # detonation areas, so it has to be in hand before a single area is
         # named.
-        callouts, cloud_counts = self._build_callout_cloud(parser, original_path)
-        events, utility, throw_tick_counts = self._build_events_frame(
+        cloud_frame = self._read_cloud_ticks(parser, original_path)
+        # The tracks are cut from the cloud's read (Story 5.2): the read
+        # already holds every tick of the demo, so the replay costs no read
+        # of its own.
+        tracks = self._build_tracks_frame(
+            cloud_frame, segments, sides, lineup_keys, lineups, by_tick, tick_rate
+        )
+        callouts, cloud_counts = self._build_callout_cloud(cloud_frame, original_path)
+        # The frame is no longer needed; see _build_callout_cloud on what
+        # ``del`` does and does not do.
+        del cloud_frame
+        events, utility, throw_tick_counts, trajectories = self._build_events_frame(
             parser,
             original_path,
             segments,
@@ -1354,6 +1327,9 @@ class Demoparser2Adapter:
             by_tick,
             tick_rate,
             callouts,
+        )
+        bursts, bursts_without_grenade = self._build_bursts_frame(
+            parser, original_path, trajectories, segments, tick_rate
         )
         death_frame, death_counts = self._build_deaths_frame(
             death_rows,
@@ -1387,6 +1363,7 @@ class Demoparser2Adapter:
             grenades_unknown_side=utility.unknown_side,
             grenades_unknown_type=utility.unknown_type,
             grenades_fire_type_unresolved=utility.fire_type_unresolved,
+            bursts_without_grenade=bursts_without_grenade,
             grenades_detonating_after_round=utility.detonating_after_round,
             grenade_ticks_without_players=utility.ticks_without_players,
             grenades_sharing_an_entity_id=utility.sharing_an_entity_id,
@@ -1430,6 +1407,8 @@ class Demoparser2Adapter:
             deaths=death_frame,
             callouts=callouts,
             match=self._build_match_frame(map_name),
+            tracks=tracks,
+            bursts=bursts,
         )
 
     def _header_map_name(self, parser: Any, original_path: Path) -> str | None:
@@ -2992,7 +2971,9 @@ class Demoparser2Adapter:
         by_tick: dict[int, list[dict[str, Any]]],
         tick_rate: float,
         cloud: pl.DataFrame,
-    ) -> tuple[pl.DataFrame, _UtilityCounts, dict[int, _SampleTickCounts]]:
+    ) -> tuple[
+        pl.DataFrame, _UtilityCounts, dict[int, _SampleTickCounts], list[_Trajectory]
+    ]:
         """Read the trajectories and build an ``EVENTS``-shaped table of them.
 
         The order is deliberate: a trajectory is reduced to its endpoints
@@ -3021,18 +3002,24 @@ class Demoparser2Adapter:
         happened to be nearby.
 
         Returns:
-            ``(the table, the figures)``. The table is empty but conforms to
-            the contract if the demo had no grenades thrown at all.
+            ``(the table, the figures, the throw ticks' row counts, the
+            trajectories)``. The table is empty but conforms to the contract
+            if the demo had no grenades thrown at all. The trajectories are
+            the table's grenades with their ticks, which the table does not
+            keep: :meth:`_build_bursts_frame` matches the game's bursts to
+            them.
         """
         raw = self._read_grenades(parser, original_path)
         if raw.is_empty():
-            return self._typed_events_frame([]), _UtilityCounts(), {}
+            return self._typed_events_frame([]), _UtilityCounts(), {}, []
 
         endpoints, without_thrower = self._endpoints(raw, tick_rate, original_path)
         if endpoints.is_empty():
             return (
                 self._typed_events_frame([]),
                 _UtilityCounts(without_thrower=without_thrower),
+                {},
+                [],
             )
         unknown_type = _unknown_type_count(endpoints)
         endpoints, fire_unresolved = _name_fire_grenades(
@@ -3180,7 +3167,247 @@ class Demoparser2Adapter:
             sharing_an_entity_id=_shared_entity_id_count(frame),
             throwers_without_row=throwers_without_row,
         )
-        return frame, counts, throw_tick_counts
+        trajectories: dict[int, _Trajectory] = {}
+        for r in selected:
+            trajectory = trajectories.setdefault(
+                r["grenade_no"],
+                _Trajectory(
+                    grenade_no=r["grenade_no"],
+                    entity_id=r["grenade_entity_id"],
+                    grenade_type=r["grenade_type"],
+                    segment=r["_segment"],
+                ),
+            )
+            if r["event_kind"] == THROWN:
+                trajectory.throw_tick = r["tick"]
+            else:
+                trajectory.end_tick = r["tick"]
+                trajectory.end_x, trajectory.end_y = r["x"], r["y"]
+        return frame, counts, throw_tick_counts, list(trajectories.values())
+
+    def _build_tracks_frame(
+        self,
+        frame: Any,
+        segments: list[_Segment],
+        sides: list[tuple[str, str]],
+        lineup_keys: list[str],
+        lineups: list[_Lineup],
+        by_tick: dict[int, list[dict[str, Any]]],
+        tick_rate: float,
+    ) -> pl.DataFrame:
+        """Every player's position every :data:`TRACK_STEP_SECONDS` from
+        each round's freeze end to its end, cut from the cloud's read (Story
+        5.2, the ``TRACKS`` contract).
+
+        The round's end tick is the last row even between two steps: the
+        replay runs to the round's end, and the round-ending kill is on that
+        tick. A row with no position or no life state is a pawnless player
+        (Story 2.10) and is not a row; a player whose side the round's map
+        does not know (a spectator) is not either. The side and the lineup
+        are the round's own, as the events' are (:func:`_side_lookup`).
+        """
+        step = max(1, round(tick_rate * TRACK_STEP_SECONDS))
+        segment_of: dict[int, int] = {}
+        for index, segment in enumerate(segments):
+            start, end = segment.freeze_end_tick, segment.end_tick
+            if segment.round_raw is None or start is None or end is None:
+                continue
+            for tick in [*range(start, end, step), end]:
+                segment_of[tick] = index
+        if frame is None or not segment_of:
+            return self._typed_tracks_frame(pl.DataFrame())
+
+        columns = ["tick", "steamid", _X, _Y, _Z, _LIFE_STATE]
+        observed = pl.from_pandas(
+            frame.loc[frame["tick"].isin(list(segment_of)), columns]
+        ).select(
+            pl.col("tick").cast(pl.Int64),
+            pl.col("steamid").cast(pl.Utf8).alias("player_id"),
+            pl.col(_X).cast(pl.Float64).alias("x"),
+            pl.col(_Y).cast(pl.Float64).alias("y"),
+            pl.col(_Z).cast(pl.Float64).alias("z"),
+            (pl.col(_LIFE_STATE).cast(pl.Int64) == _ALIVE).alias("is_alive"),
+        )
+        observed = observed.drop_nulls().filter(
+            pl.col("x").is_finite() & pl.col("y").is_finite() & pl.col("z").is_finite()
+        )
+
+        lineup_of = _lineup_index_by_player(lineups)
+        who: list[dict[str, Any]] = []
+        for index in sorted(set(segment_of.values())):
+            segment = segments[index]
+            keys = _keys_by_side(sides[index], lineup_keys, segment)
+            for player, side in _side_lookup(
+                lineup_of, sides[index], segment, by_tick
+            ).items():
+                who.append(
+                    {
+                        "_segment": index,
+                        "player_id": player,
+                        "side": side,
+                        "lineup_key": keys[side],
+                        "round_raw": segment.round_raw,
+                        "_start": segment.freeze_end_tick,
+                    }
+                )
+        if not who:
+            return self._typed_tracks_frame(pl.DataFrame())
+        tracks = (
+            observed.with_columns(
+                pl.col("tick")
+                .replace_strict(segment_of, return_dtype=pl.Int64)
+                .alias("_segment")
+            )
+            .join(pl.DataFrame(who), on=["_segment", "player_id"], how="inner")
+            .with_columns(
+                ((pl.col("tick") - pl.col("_start")) / tick_rate).alias("t_s"),
+                pl.lit(None, dtype=pl.Int32).alias("round_no"),
+            )
+        )
+        return self._typed_tracks_frame(tracks)
+
+    @staticmethod
+    def _typed_tracks_frame(frame: pl.DataFrame) -> pl.DataFrame:
+        """Bind the tracks to the port contract's columns and types."""
+        schema = {name: TRACKS[name] for name in TRACKS_ADAPTER_COLUMNS}
+        if frame.is_empty():
+            return pl.DataFrame(schema=schema)
+        return frame.select(TRACKS_ADAPTER_COLUMNS).cast(schema)  # type: ignore[arg-type]
+
+    def _build_bursts_frame(
+        self,
+        parser: Any,
+        original_path: Path,
+        trajectories: list[_Trajectory],
+        segments: list[_Segment],
+        tick_rate: float,
+    ) -> tuple[pl.DataFrame, int]:
+        """The game's own bursts and expiries, each matched to its
+        trajectory (Story 5.2, the ``BURSTS`` contract).
+
+        A smoke's, an HE's and a flash's burst carries the trajectory's own
+        entity id, and it is matched by that id **inside the trajectory's
+        window** -- the id is recycled, even within a round. A fire's burn
+        has an entity of its own and is matched by time and place
+        (:data:`BURST_MATCH_TICKS`, :data:`FIRE_MATCH_UNITS`). A trajectory
+        gets one burst at most.
+
+        Returns:
+            ``(the table, the bursts that matched no trajectory)``.
+        """
+        rows: list[dict[str, Any]] = []
+        unmatched = 0
+        used: set[int] = set()
+        by_entity: dict[int, list[_Trajectory]] = defaultdict(list)
+        for trajectory in trajectories:
+            if trajectory.throw_tick is not None and trajectory.end_tick is not None:
+                by_entity[trajectory.entity_id].append(trajectory)
+        for name, (expiry_name, types) in BURST_EVENTS.items():
+            expiries: dict[int, list[int]] = defaultdict(list)
+            if expiry_name is not None:
+                for row in self._burst_event(parser, expiry_name, original_path):
+                    expiries[row["entityid"]].append(row["tick"])
+            fire = expiry_name == "inferno_expire"
+            candidates = [
+                t
+                for group in by_entity.values()
+                for t in group
+                if t.grenade_type in types
+            ]
+            for row in self._burst_event(parser, name, original_path):
+                tick = row["tick"]
+                if fire:
+                    near = [
+                        t
+                        for t in candidates
+                        if t.grenade_no not in used
+                        and abs(tick - t.end_tick) <= BURST_MATCH_TICKS  # type: ignore[operator]
+                        and t.end_x is not None
+                        and t.end_y is not None
+                        and (
+                            (row["x"] - t.end_x) ** 2 + (row["y"] - t.end_y) ** 2
+                        )
+                        ** 0.5
+                        < FIRE_MATCH_UNITS
+                    ]
+                    near.sort(
+                        key=lambda t: (
+                            abs(tick - t.end_tick),  # type: ignore[operator]
+                            (row["x"] - t.end_x) ** 2 + (row["y"] - t.end_y) ** 2,  # type: ignore[operator]
+                        )
+                    )
+                else:
+                    near = [
+                        t
+                        for t in by_entity.get(row["entityid"], [])
+                        if t.grenade_no not in used
+                        and t.grenade_type in types
+                        and t.throw_tick <= tick <= t.end_tick + BURST_MATCH_TICKS  # type: ignore[operator]
+                    ]
+                    near.sort(key=lambda t: -t.throw_tick)  # type: ignore[operator]
+                if not near:
+                    unmatched += 1
+                    continue
+                trajectory = near[0]
+                used.add(trajectory.grenade_no)
+                segment = segments[trajectory.segment]
+                start = segment.freeze_end_tick
+                assert start is not None  # the events' own check holds it
+                if expiry_name is None:
+                    end: int | None = tick
+                else:
+                    end = min(
+                        (t for t in expiries.get(row["entityid"], []) if t > tick),
+                        default=None,
+                    )
+                rows.append(
+                    {
+                        "round_raw": segment.round_raw,
+                        "round_no": None,
+                        "grenade_no": trajectory.grenade_no,
+                        "burst_t_s": seconds_since_freeze_end(tick, start, tick_rate),
+                        "end_t_s": None
+                        if end is None
+                        else seconds_since_freeze_end(end, start, tick_rate),
+                        "x": row["x"],
+                        "y": row["y"],
+                        "z": row["z"],
+                    }
+                )
+        schema = {name: BURSTS[name] for name in BURSTS_ADAPTER_COLUMNS}
+        return pl.DataFrame(rows, schema=schema), unmatched
+
+    def _burst_event(
+        self, parser: Any, name: str, original_path: Path
+    ) -> list[dict[str, Any]]:
+        """One burst or expiry event's rows: ``tick``, ``entityid`` and the
+        position. An absent event is no rows (a demo with no flash thrown); a
+        row missing a field is not a row.
+
+        Raises:
+            ParseError: If the event lacks a column -- a library rename,
+                which would otherwise read as a demo with no bursts at all.
+        """
+        frame = self._event(parser, name, original_path)
+        if frame is None:
+            return []
+        missing = [c for c in ("tick", "entityid", "x", "y", "z") if c not in frame.columns]
+        if missing:
+            raise ParseError(
+                f"demoparser2's {name!r} event of demo {original_path.name} "
+                f"lacks the fields: {', '.join(missing)}.\n"
+                "The field has most likely been renamed in a demoparser2 "
+                "update. Without the check every grenade would read as one "
+                "that never burst. Update BURST_EVENTS in adapters/demo_parser.py."
+            )
+        rows = []
+        for row in frame.to_dict("records"):
+            tick, entity = _as_int(row.get("tick")), _as_int(row.get("entityid"))
+            x, y, z = (_as_float(row.get(c)) for c in ("x", "y", "z"))
+            if tick is None or entity is None or None in (x, y, z):
+                continue
+            rows.append({"tick": tick, "entityid": entity, "x": x, "y": y, "z": z})
+        return rows
 
     @staticmethod
     def _throw_area(
@@ -3269,9 +3496,13 @@ class Demoparser2Adapter:
     # -- The point cloud -----------------------------------------------------
 
     def _build_callout_cloud(
-        self, parser: Any, original_path: Path
+        self, frame: Any, original_path: Path
     ) -> tuple[pl.DataFrame, _CloudCounts]:
-        """Read the whole demo's tick series and reduce it to a grid.
+        """Reduce the whole demo's tick series to a grid.
+
+        ``frame`` is :meth:`_read_cloud_ticks`' result, read once by the
+        caller because the replay's tracks are cut from the same read
+        (:meth:`_build_tracks_frame`).
 
         This is the module's **only** whole-demo tick read, and it is
         deliberate: the question is "where on the map has anyone stood and
@@ -3287,7 +3518,6 @@ class Demoparser2Adapter:
         Returns:
             ``(the point cloud, the figures)``.
         """
-        frame = self._read_cloud_ticks(parser, original_path)
         if frame is None:
             return self._typed_callouts_frame(empty_point_cloud()), _CloudCounts(
                 empty_reason=(

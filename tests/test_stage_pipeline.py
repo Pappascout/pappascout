@@ -1586,6 +1586,8 @@ PARSED_TABLE_NAMES = (
     "deaths",
     "callouts",
     "match",
+    "tracks",
+    "bursts",
 )
 
 

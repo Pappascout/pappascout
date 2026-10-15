@@ -33,6 +33,8 @@ from pappascout.adapters.protocols import (
     LINEUPS_ADAPTER_COLUMNS,
     MATCH_ADAPTER_COLUMNS,
     TICKS_ADAPTER_COLUMNS,
+    TRACKS_ADAPTER_COLUMNS,
+    BURSTS_ADAPTER_COLUMNS,
     DemoTables,
 )
 from pappascout.archive.manifest import Manifest
@@ -44,6 +46,7 @@ from pappascout.domain.selection import MapSelection
 from pappascout.domain.teams import Team, assign_lineup_keys
 from pappascout.domain.schemas import (
     ARMED_COLUMN,
+    BURSTS,
     CALLOUT_CLOUD,
     CLASSIFIED,
     DEATHS,
@@ -53,6 +56,7 @@ from pappascout.domain.schemas import (
     MONEY_DISTRIBUTION_COLUMN,
     ROUNDS,
     TICKS,
+    TRACKS,
     validate,
 )
 from pappascout.errors import PappascoutError, SchemaError
@@ -341,6 +345,14 @@ def write_parse(
                 deaths=deaths_frame,
                 callouts=callouts_frame,
                 match=match_frame,
+                # Story 5.2: the replay's tables have no effect on the
+                # classification; empty tables that match the contract.
+                tracks=pl.DataFrame(
+                    schema={n: TRACKS[n] for n in TRACKS_ADAPTER_COLUMNS}
+                ),
+                bursts=pl.DataFrame(
+                    schema={n: BURSTS[n] for n in BURSTS_ADAPTER_COLUMNS}
+                ),
             )
 
     parse_stage.run(

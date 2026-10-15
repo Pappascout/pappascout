@@ -128,6 +128,7 @@ __all__ = [
     "DamageEvent",
     "TIME_SAMPLE",
     "FIRST_CONTACT_SAMPLE",
+    "TRACK_STEP_SECONDS",
     "normalize_weapon",
     "normalize_area",
     "seconds_since_freeze_end",
@@ -152,6 +153,13 @@ __all__ = [
 TIME_SAMPLE = "time"
 #: The moment of the first cross-side hit.
 FIRST_CONTACT_SAMPLE = "first_contact"
+
+#: The replay's track step (Story 5.2, the lead's decision 6): four
+#: positions a second. Measured on the short report's 59 rounds: no step is
+#: 15-59 px long on the 480 px picture, so a straight line between two steps
+#: is what the eye would see; 8 a second doubled the size for nothing
+#: visible. ``parse`` puts it in its parameter hash, so a change reparses.
+TRACK_STEP_SECONDS = 0.25
 
 # Both have to be in the SAMPLE_KINDS list. The correspondence is not checked
 # with a module-level assert here -- that would vanish under python -O exactly

@@ -30,7 +30,7 @@ from pappascout.archive.paths import ArchivePaths
 from pappascout.cli import _render_aggregate
 from pappascout.domain.models import load_callouts, load_settings
 from pappascout.domain.report import Report
-from pappascout.domain.schemas import ARMORED_COLUMN
+from pappascout.domain.schemas import ARMORED_COLUMN, BURSTS, TRACKS
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "pappascout"
 
@@ -270,6 +270,29 @@ def build_archive(
         callouts_frame(demo, (callouts or {}).get(demo, ())).write_parquet(
             archive.parsed_table(demo, "callouts")
         )
+        # Story 5.2: a step of the replay's track for every player of the
+        # tick rows above, and no burst.
+        pl.DataFrame(
+            [
+                {
+                    **{k: row[k] for k in ("map_demo_id", "round_raw", "round_no")},
+                    **{k: row[k] for k in ("player_id", "lineup_key", "side")},
+                    "t_s": 0.0,
+                    "x": row["x"],
+                    "y": row["y"],
+                    "z": row["z"],
+                    "is_alive": True,
+                }
+                for row in ticks.unique(["round_no", "player_id"]).iter_rows(
+                    named=True
+                )
+            ],
+            schema=TRACKS,
+            orient="row",
+        ).write_parquet(archive.parsed_table(demo, "tracks"))
+        pl.DataFrame(schema=BURSTS).write_parquet(
+            archive.parsed_table(demo, "bursts")
+        )
     return archive
 
 
@@ -448,12 +471,22 @@ def test_a_demo_without_parsed_tables_is_reported_missing(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize(
     "table",
-    ["rounds", "ticks", "events", "lineups", "deaths", "match", "callouts"],
+    [
+        "rounds",
+        "ticks",
+        "events",
+        "lineups",
+        "deaths",
+        "match",
+        "callouts",
+        "tracks",
+        "bursts",
+    ],
 )
 def test_each_required_parsed_table_is_guarded_on_its_own(
     tmp_path: Path, table: str
 ) -> None:
-    """Each of the seven tables is named when it is absent.
+    """Each of the nine tables is named when it is absent.
 
     One shared test that removes a single table leaves the rest unguarded:
     ``_demo_unusable`` returns the first absence, so a table near the head of
@@ -641,7 +674,7 @@ def test_the_report_is_valid_utf8_json(tmp_path: Path) -> None:
     # A literal and not the constant: comparing against the constant would be
     # a tautology -- the code wrote the value from that very constant. When the
     # version rises, this line MUST fail, so that the rise is deliberate.
-    assert data["schema_version"] == "22.0.0"
+    assert data["schema_version"] == "23.0.0"
     assert data["team"]["roster_source"] == "lineups"
 
 
@@ -731,7 +764,7 @@ def test_a_report_from_a_foreign_schema_version_is_written_again(
     result = run(archive)
     assert not result.skipped
     assert result.stats["unclassified"] == 0
-    assert read_report(archive).schema_version == "22.0.0"
+    assert read_report(archive).schema_version == "23.0.0"
 
 
 def test_the_real_stats_render_without_a_key_error(tmp_path: Path) -> None:

@@ -26,6 +26,8 @@ from pappascout.adapters.protocols import (
     MATCH_ADAPTER_COLUMNS,
     ROUNDS_ADAPTER_COLUMNS,
     TICKS_ADAPTER_COLUMNS,
+    TRACKS_ADAPTER_COLUMNS,
+    BURSTS_ADAPTER_COLUMNS,
     DemoTables,
     ParseDiagnostics,
 )
@@ -36,6 +38,7 @@ from pappascout.domain.models import ParseSettings, load_settings
 from pappascout.domain.schemas import (
     ARMED_COLUMN,
     ARMORED_COLUMN,
+    BURSTS,
     CALLOUT_CLOUD,
     DEATHS,
     EVENTS,
@@ -43,6 +46,7 @@ from pappascout.domain.schemas import (
     MATCH,
     ROUNDS,
     TICKS,
+    TRACKS,
     validate,
 )
 from pappascout.errors import DemoUnavailable, PappascoutError, ParseError, SchemaError
@@ -79,6 +83,59 @@ CALLOUTS_ADAPTER_SCHEMA: dict[str, object] = {
 MATCH_ADAPTER_SCHEMA: dict[str, object] = {
     name: MATCH[name] for name in MATCH_ADAPTER_COLUMNS
 }
+
+#: The track and burst tables' types behind the port (Story 5.2).
+TRACKS_ADAPTER_SCHEMA: dict[str, object] = {
+    name: TRACKS[name] for name in TRACKS_ADAPTER_COLUMNS
+}
+BURSTS_ADAPTER_SCHEMA: dict[str, object] = {
+    name: BURSTS[name] for name in BURSTS_ADAPTER_COLUMNS
+}
+
+
+def build_tracks(rounds: pl.DataFrame, steps: int = 3) -> pl.DataFrame:
+    """A track table matching ``build_rounds``, as the adapter gives it: one
+    made-up player per team row, ``steps`` positions from the freeze end,
+    every anchored round boundary included (the adapter does not number)."""
+    rows = [
+        {
+            "round_raw": r["round_raw"],
+            "round_no": None,
+            "player_id": f"{r['lineup_key']}-player",
+            "lineup_key": r["lineup_key"],
+            "side": r["side"],
+            "t_s": 0.25 * step,
+            "x": 10.0 * step,
+            "y": -10.0 * step,
+            "z": 1.0,
+            "is_alive": True,
+        }
+        for r in rounds.iter_rows(named=True)
+        if r["freeze_end_tick"] is not None
+        for step in range(steps)
+    ]
+    return pl.DataFrame(rows, schema=TRACKS_ADAPTER_SCHEMA, orient="row")
+
+
+def build_bursts(events: pl.DataFrame) -> pl.DataFrame:
+    """A burst for every grenade with a detonation, a second after it, as the
+    adapter gives them: linked by ``grenade_no``, not yet numbered."""
+    rows = [
+        {
+            "round_raw": e["round_raw"],
+            "round_no": None,
+            "grenade_no": e["grenade_no"],
+            "burst_t_s": e["t_s"],
+            "end_t_s": e["t_s"] + 1.0,
+            "x": e["x"],
+            "y": e["y"],
+            "z": e["z"],
+        }
+        for e in events.iter_rows(named=True)
+        if e["event_kind"] == "grenade_detonate"
+    ]
+    return pl.DataFrame(rows, schema=BURSTS_ADAPTER_SCHEMA, orient="row")
+
 
 #: The cell edge the fake's point cloud is built with. The same as
 #: ``settings.toml``'s ``callout_grid_units``.
@@ -490,6 +547,8 @@ class FakeParser:
         deaths: pl.DataFrame | None = None,
         callouts: pl.DataFrame | None = None,
         match: pl.DataFrame | None = None,
+        tracks: pl.DataFrame | None = None,
+        bursts: pl.DataFrame | None = None,
     ):
         self.frame = frame if frame is not None else build_rounds()
         self.ticks = ticks if ticks is not None else build_ticks(self.frame)
@@ -500,6 +559,8 @@ class FakeParser:
         self.deaths = deaths if deaths is not None else build_deaths(self.frame)
         self.callouts = callouts if callouts is not None else build_callouts()
         self.match = match if match is not None else build_match()
+        self.tracks = tracks if tracks is not None else build_tracks(self.frame)
+        self.bursts = bursts if bursts is not None else build_bursts(self.events)
         self.error = error
         self.calls = 0
         self.seen_seconds: list[tuple[float, ...]] = []
@@ -517,6 +578,8 @@ class FakeParser:
             deaths=self.deaths,
             callouts=self.callouts,
             match=self.match,
+            tracks=self.tracks,
+            bursts=self.bursts,
         )
 
 
@@ -626,6 +689,8 @@ def test_writes_a_manifest_with_only_the_parse_section(
         f"parsed/{MAP_DEMO_ID}/deaths.parquet",
         f"parsed/{MAP_DEMO_ID}/callouts.parquet",
         f"parsed/{MAP_DEMO_ID}/match.parquet",
+        f"parsed/{MAP_DEMO_ID}/tracks.parquet",
+        f"parsed/{MAP_DEMO_ID}/bursts.parquet",
     ]
     assert manifest.inputs[0].result_id == f"demo/{MAP_DEMO_ID}"
 
@@ -677,7 +742,7 @@ def test_writes_a_valid_ticks_table(parse_settings, archive, demo) -> None:
     assert result.stats["sample_rounds"] == 3
 
 
-def test_all_seven_tables_are_listed_among_the_outputs(
+def test_all_nine_tables_are_listed_among_the_outputs(
     parse_settings, archive, demo
 ) -> None:
     result = run_parse(parse_settings, archive, FakeParser(), demo)
@@ -689,6 +754,8 @@ def test_all_seven_tables_are_listed_among_the_outputs(
         "deaths.parquet",
         "callouts.parquet",
         "match.parquet",
+        "tracks.parquet",
+        "bursts.parquet",
     ]
 
 
@@ -3282,6 +3349,8 @@ def test_an_unreadable_deaths_table_is_reported_in_a_skipped_run(
         archive.parsed_table(MAP_DEMO_ID, "deaths"),
         archive.parsed_table(MAP_DEMO_ID, "callouts"),
         archive.parsed_table(MAP_DEMO_ID, "match"),
+        archive.parsed_table(MAP_DEMO_ID, "tracks"),
+        archive.parsed_table(MAP_DEMO_ID, "bursts"),
     )
     assert "unreadable" in stats
 
@@ -3295,6 +3364,8 @@ def test_an_unreadable_deaths_table_is_reported_in_a_skipped_run(
         archive.parsed_table(MAP_DEMO_ID, "deaths"),
         archive.parsed_table(MAP_DEMO_ID, "callouts"),
         archive.parsed_table(MAP_DEMO_ID, "match"),
+        archive.parsed_table(MAP_DEMO_ID, "tracks"),
+        archive.parsed_table(MAP_DEMO_ID, "bursts"),
     )
     assert "deaths_unreadable" in stats
     # One broken table does not take another's numbers: the point cloud is

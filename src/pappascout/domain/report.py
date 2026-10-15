@@ -228,6 +228,10 @@ __all__ = [
     "ShortSpot",
     "ShortUtility",
     "ShortRound",
+    "ReplayGrenadeType",
+    "ReplayTrack",
+    "ReplayGrenade",
+    "ShortReplay",
     "ShortReportRules",
     "PictureFit",
     "PictureFloor",
@@ -547,7 +551,19 @@ __all__ = [
 #: computed", ``[]`` is "computed, none", and
 #: :meth:`Report._check_the_short_report_is_whole` keeps the two apart --
 #: and the gate refuses the old file before that reading can happen.
-REPORT_SCHEMA_VERSION = "22.0.0"
+#:
+#: **23.0.0 (Story 5.2): the replay -- a new required field, a removed one
+#: and a changed meaning, the 13.0.0 case.** :attr:`ShortRound.replay` is
+#: **required** (``None`` only for a round with no track), so a 22.0.0 file
+#: does not validate; :class:`ShortReportRules` drops ``fire_burn_seconds``
+#: and ``fire_airburst_seconds``, which ``extra="forbid"`` refuses in an old
+#: file; and :class:`ShortGrenade` changes meaning -- its moment is the
+#: game's own **burst** and its position the burst's (``parse``'s ``BURSTS``
+#: table), where 22.0.0 drew a smoke from its throw and a fire for a nominal
+#: 7 s from its trajectory's end, and left out every fire that burst at its
+#: fuse. That rule was measured false (2026-10-15): such fires burn as long
+#: as landed ones, a median 5.5 s.
+REPORT_SCHEMA_VERSION = "23.0.0"
 
 #: What the newest version changed, in one sentence, for the message a stage
 #: refuses an old ``report.json`` with.
@@ -574,10 +590,10 @@ REPORT_SCHEMA_VERSION = "22.0.0"
 #: English, like every other line the CLI prints (AD-11). It never reaches
 #: the report.
 REPORT_SCHEMA_CHANGE = (
-    "Version 22.0.0 carries the short report: per map, side and buy type the "
-    "latest rounds with their line and their picture's positions; an older "
-    "report would read as one whose short report was not built, which this "
-    "version refuses."
+    "Version 23.0.0 carries each short-report round's replay: both teams' "
+    "positions four times a second to the round's end, every death, and the "
+    "grenades' bursts by the game's own events; the picture's smokes and "
+    "fires now use those bursts too."
 )
 
 
@@ -3092,13 +3108,121 @@ class ShortDeath(ShortPosition):
 
 
 class ShortGrenade(ShortPosition):
-    """A smoke or a fire of either team at the picture's moment, at the
-    position its trajectory ended. ``seconds`` is the moment the mark rests
-    on: a smoke's **throw** and a fire's **landing** (the reason is in
-    :mod:`pappascout.domain.short_report`)."""
+    """A smoke or a fire of either team burning at the picture's moment:
+    ``seconds`` is its **burst** and the position the burst's, both the
+    game's own events (``parse``'s ``BURSTS``, Story 5.2)."""
 
     grenade_type: ShortGrenadeType
     seconds: float = Field(ge=0)
+
+
+#: The grenades the replay draws (Story 5.2, the lead's decision 2): the
+#: picture's smokes and fires, and HE and flashes briefly at their burst.
+ReplayGrenadeType = Literal["smoke", "molotov", "incendiary", "he", "flashbang"]
+
+
+#: One step of a track: whole game units ``x,y,z``, or nothing.
+_TRACK = re.compile(r"(-?\d+,-?\d+,-?\d+)?(;(-?\d+,-?\d+,-?\d+)?)*")
+
+
+class ReplayTrack(_Node):
+    """One player's positions in a replay, one step per
+    :attr:`ShortReplay.step_seconds` from the freeze end, read by
+    :meth:`steps`: whole game units ``(x, y, z)``, or ``None`` where he is
+    not alive or not seen. Trailing ``None`` are dropped, so a track ends at
+    its last living step.
+
+    **One string and not a list** (``"x,y,z;;x,y,z"``, an empty step where
+    he is not seen): ``report.json`` is written indented, and as a list every
+    coordinate took a line of its own -- measured on the archive's largest
+    team, 17.3 MB against 5.3 MB as strings and 3.2 MB with no replay.
+
+    ``own`` marks the scouted team; only its players carry their
+    ``player_id``, which ``render`` names them by from the team's roster
+    (the "nimet" toggle). The opponent stays nameless: the report is about
+    the scouted team."""
+
+    side: Side
+    own: bool
+    player_id: str | None
+    points: str = Field(min_length=1)
+
+    @classmethod
+    def encode(cls, steps: Sequence[tuple[int, int, int] | None]) -> str:
+        """The :attr:`points` string of ``steps``, trailing ``None`` dropped."""
+        steps = list(steps)
+        while steps and steps[-1] is None:
+            steps.pop()
+        return ";".join("" if p is None else f"{p[0]},{p[1]},{p[2]}" for p in steps)
+
+    def steps(self) -> list[tuple[int, int, int] | None]:
+        """The track's steps, decoded from :attr:`points`."""
+        return [
+            None if not step else tuple(int(v) for v in step.split(","))  # type: ignore[misc]
+            for step in self.points.split(";")
+        ]
+
+    @model_validator(mode="after")
+    def _check_only_own_players_are_named(self) -> ReplayTrack:
+        if self.own != (self.player_id is not None):
+            raise ValueError("a track names its player if and only if it is own")
+        if not _TRACK.fullmatch(self.points) or self.points.endswith(";"):
+            raise ValueError(
+                "a track's points are 'x,y,z' steps joined by ';', its "
+                "trailing steps where nobody is seen dropped"
+            )
+        return self
+
+
+class ReplayGrenade(ShortPosition):
+    """A grenade's effect in a replay, from its **burst** (``seconds``) to
+    its **expiry** (``until_seconds``) by the game's own events, at the
+    burst's position; HE and flash are instant, so the two are equal."""
+
+    grenade_type: ReplayGrenadeType
+    seconds: float = Field(ge=0)
+    until_seconds: float = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _check_it_ends_after_it_bursts(self) -> ReplayGrenade:
+        if self.until_seconds < self.seconds:
+            raise ValueError("a grenade's effect ends before it bursts")
+        return self
+
+
+class ShortReplay(_Node):
+    """One round's 2D replay (Story 5.2): both teams' tracks from the freeze
+    end to **the round's end** (``end_seconds``, the round's end tick, which
+    is the tracks' last step), every death of the round at the kill's own
+    moment and position, and every grenade's effect, clipped to the end."""
+
+    step_seconds: float = Field(gt=0)
+    end_seconds: float = Field(ge=0)
+    tracks: list[ReplayTrack]
+    deaths: list[ShortDeath]
+    grenades: list[ReplayGrenade]
+
+    @model_validator(mode="after")
+    def _check_it_ends_at_the_round_end(self) -> ShortReplay:
+        steps = int(-(-self.end_seconds // self.step_seconds)) + 1
+        long = [
+            len(t.steps()) for t in self.tracks if len(t.steps()) > steps
+        ]
+        if long:
+            raise ValueError(
+                f"a track holds {max(long)} steps; the replay ends at "
+                f"{self.end_seconds} s, step {self.step_seconds} s ({steps})"
+            )
+        late = [d.seconds for d in self.deaths if d.seconds > self.end_seconds]
+        late += [
+            g.until_seconds for g in self.grenades if g.until_seconds > self.end_seconds
+        ]
+        if late:
+            raise ValueError(
+                f"the replay ending at {self.end_seconds} s draws something "
+                f"at {max(late)} s"
+            )
+        return self
 
 
 class ShortWay(_Node):
@@ -3227,6 +3351,9 @@ class ShortRound(_Node):
     alive: list[ShortPosition]
     deaths: list[ShortDeath]
     grenades: list[ShortGrenade]
+    #: Story 5.2. Required: ``None`` only for a round no track was parsed
+    #: for, never for an old file (schema 23.0.0).
+    replay: ShortReplay | None
 
     @model_validator(mode="after")
     def _check_the_moment(self) -> ShortRound:
@@ -3269,6 +3396,9 @@ class ShortReportRules(_Node):
     ``sample_seconds`` is the grid the sample points were observed at
     (``[parse].snapshot_seconds`` as the demos were parsed); the interval is
     its one step when the grid is even, and ``None`` when it is not.
+
+    No burn or airburst rule (removed in 23.0.0): the picture's and the
+    replay's smokes and fires last exactly as the game recorded them.
     """
 
     round_types: list[RoundType] = Field(min_length=1)
@@ -3276,10 +3406,10 @@ class ShortReportRules(_Node):
     grenades: list[ShortGrenadeType] = Field(min_length=1)
     picture_seconds: float = Field(gt=0)
     before_death_seconds: float = Field(ge=0)
-    fire_burn_seconds: float = Field(gt=0)
-    fire_airburst_seconds: float = Field(gt=0)
     sample_seconds: list[float]
     sample_interval_seconds: float | None
+    #: Story 5.2: the replay's step, ``parse``'s track step.
+    track_seconds: float = Field(gt=0)
 
 
 class PictureFit(_Node):

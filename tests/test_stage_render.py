@@ -426,8 +426,8 @@ def test_the_refusal_names_the_change_and_not_only_the_version(
     crunch's directions, 16.0.0 the product owner's junctions, 17.0.0 the
     save rounds' routes, 18.0.0 the callouts every statistic is counted
     under, 19.0.0 a game area's parts, 20.0.0 the pistol block's routes,
-    21.0.0 the default block's, 22.0.0 the short report, and the assertion
-    follows the sentence rather than outliving it.
+    21.0.0 the default block's, 22.0.0 the short report, 23.0.0 its rounds'
+    replays, and the assertion follows the sentence rather than outliving it.
     """
     archive = build_archive(tmp_path)
     path = archive.report_json(TEAM_KEY)
@@ -439,9 +439,9 @@ def test_the_refusal_names_the_change_and_not_only_the_version(
         run(archive)
     message = str(excinfo.value)
     assert REPORT_SCHEMA_CHANGE in message
-    # The phrase and not the bare word: 22.0.0's sentence names the short
-    # report twice, and a sentence still about the default kept "short" out.
-    assert "carries the short report" in message
+    # The phrase and not the bare word: 23.0.0's sentence names the short
+    # report, and a sentence still about 22.0.0 would not name the replay.
+    assert "carries each short-report round's replay" in message
     assert "short" not in message.replace(REPORT_SCHEMA_CHANGE, "")
 
 

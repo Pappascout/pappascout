@@ -49,8 +49,8 @@ from pappascout.domain.report import (
     ShortWay,
 )
 from pappascout.domain.report import ROUTE_PATTERN_ROUND_TYPES
+from pappascout.domain.schemas import BURSTS, TRACKS
 from pappascout.domain.short_report import (
-    FIRE_AIRBURST_SECONDS,
     SHORT_GRENADES,
     SHORT_ROUND_TYPES,
     _rules,
@@ -186,6 +186,26 @@ def grenade(
     ]
 
 
+def burst(
+    number: int, start: float, end: float | None, *, x: float = 0.0, z: float = 0.0
+) -> dict[str, Any]:
+    """The game's own burst of grenade ``number`` (``BURSTS``, Story 5.2)."""
+    return {
+        "map_demo_id": DEMO,
+        "round_raw": 1,
+        "round_no": 1,
+        "grenade_no": number,
+        "burst_t_s": start,
+        "end_t_s": end,
+        "x": x,
+        "y": 0.0,
+        "z": z,
+    }
+
+
+NO_TRACKS = pl.DataFrame(schema=TRACKS)
+
+
 def row(
     round_type: str, round_no: int = 1, side: str = "T", demo: str = DEMO
 ) -> dict[str, Any]:
@@ -199,7 +219,16 @@ def row(
 
 
 def build(
-    rows, ticks, deaths=(), events=(), *, order=None, callouts=None, rounds=()
+    rows,
+    ticks,
+    deaths=(),
+    events=(),
+    *,
+    order=None,
+    callouts=None,
+    rounds=(),
+    bursts=(),
+    tracks=NO_TRACKS,
 ) -> list[ShortRound]:
     return short_rounds_for(
         rows,
@@ -210,6 +239,8 @@ def build(
         order or {DEMO: 0},
         callouts,
         rounds=list(rounds),
+        tracks=tracks,
+        bursts=list(bursts),
     )
 
 
@@ -226,10 +257,9 @@ RULES = ShortReportRules(
     grenades=["smoke", "molotov", "incendiary"],
     picture_seconds=12.0,
     before_death_seconds=3.0,
-    fire_burn_seconds=7.0,
-    fire_airburst_seconds=FIRE_AIRBURST_SECONDS,
     sample_seconds=GRID,
     sample_interval_seconds=3.0,
+    track_seconds=0.25,
 )
 
 
@@ -241,7 +271,7 @@ def short(**fields: Any) -> ShortRound:
         setup_seconds=None, last_sample_seconds=45.0, utility=[],
         first_death_seconds=None, asked_seconds=12.0, moment_seconds=12.0,
         moment_after_asked=False, players_sampled=10, players_in_round=10,
-        alive=[], deaths=[], grenades=[],
+        alive=[], deaths=[], grenades=[], replay=None,
     )
     return ShortRound(**{**base, **fields})
 
@@ -464,50 +494,83 @@ def test_the_line_names_own_smokes_and_fires_only() -> None:
         + grenade(3, "flashbang", 5.0, 6.6, "Ramp")
         + grenade(4, "molotov", 5.0, 6.5, "Heaven")
         + grenade(5, "incendiary", 6.0, 7.0, "Hut")
-        + grenade(6, "molotov", 5.0, 7.0, "Silo")  # the 2.0 s fuse
+        + grenade(6, "molotov", 5.0, 6.0, "Silo")  # the game saw no burn
         + grenade(7, "smoke", 5.0, 30.0, "Secret", lineup=FOE, side="CT")
         + grenade(8, "smoke", 19.0, 40.0, "Main")  # after the last sample
         + grenade(9, "smoke", 4.0, 30.0, None)  # no place
     )
-    s = one([row("pistol")], LOBBY, events=events)
+    bursts = [burst(4, 6.5, 12.0), burst(5, 7.0, 12.5)]
+    s = one([row("pistol")], LOBBY, events=events, bursts=bursts)
     assert _line(s).endswith(" · savu Garage ×2 · molotov Heaven · poltto Hut")
 
 
 @pytest.mark.parametrize(
-    ("landed", "kept"),
-    [(1.95, True), (1.96, True), (1.984, True), (1.99, False), (2.0, False)],
+    ("landed", "burned", "kept"),
+    [
+        # Story 5.1 dropped a fire at the 2.000 s fuse as one that never
+        # burned; the game's own burn says otherwise (Story 5.2).
+        (2.0, True, True),
+        (1.5, True, True),
+        # No recorded burn: never burned, whatever its timing.
+        (1.5, False, False),
+        (2.0, False, False),
+    ],
 )
-def test_the_fire_cut_is_at_1_99_s(landed: float, kept: bool) -> None:
-    # Thrown at 0 s, so the landing is the throw-to-detonation time exactly.
+def test_a_fire_is_named_and_drawn_only_when_the_game_recorded_its_burn(
+    landed: float, burned: bool, kept: bool
+) -> None:
     events = grenade(1, "molotov", 0.0, landed, "Heaven")
+    bursts = [burst(1, landed, landed + 5.5)] if burned else []
     # A death at 9 s puts the picture at 6 s, inside the fire's burn.
-    s = one([row("pistol")], LOBBY, events=events, deaths=[death("b", 9.0)])
+    s = one([row("pistol")], LOBBY, events=events, deaths=[death("b", 9.0)],
+            bursts=bursts)
     assert bool(s.utility) is kept and bool(s.grenades) is kept
 
 
-def test_the_picture_draws_both_teams_smokes_and_burning_fires() -> None:
+def test_the_picture_draws_both_teams_smokes_and_fires_by_their_bursts() -> None:
+    """Story 5.2: from the game's own burst to its expiry, at the burst's
+    position -- never the trajectory's (``x`` + 100 here)."""
     events = (
         grenade(1, "smoke", 3.0, 30.0, "Garage", x=1.0)
-        + grenade(2, "smoke", 13.0, 40.0, "Garage", x=2.0)  # thrown after 12
+        + grenade(2, "smoke", 13.0, 40.0, "Garage", x=2.0)
         + grenade(3, "smoke", 4.0, 30.0, "Secret", lineup=FOE, side="CT", x=3.0)
-        + grenade(4, "molotov", 5.0, 6.5, "Heaven", x=4.0)  # burns 6.5-13.5
-        + grenade(5, "incendiary", 1.0, 2.5, "Mid", lineup=FOE, side="CT",
-                  x=5.0)  # out at 9.5
-        + grenade(6, "smoke", 12.0, 30.0, "Ramp", x=6.0)  # thrown at 12
-        + grenade(7, "smoke", 1.0, 12.0, "Ramp", x=7.0)  # gone at 12
-        + grenade(8, "incendiary", 3.5, 5.0, "Mid", lineup=FOE, side="CT",
-                  x=8.0)  # burns until exactly 12
-        + grenade(9, "incendiary", 10.5, 12.0, "Mid", lineup=FOE, side="CT",
-                  x=9.0)  # landed at 12
+        + grenade(4, "molotov", 5.0, 6.5, "Heaven", x=4.0)
+        + grenade(5, "incendiary", 1.0, 2.5, "Mid", lineup=FOE, side="CT", x=5.0)
+        + grenade(6, "smoke", 10.0, 30.0, "Ramp", x=6.0)
+        + grenade(7, "smoke", 1.0, 12.0, "Ramp", x=7.0)
+        + grenade(8, "incendiary", 3.5, 5.0, "Mid", lineup=FOE, side="CT", x=8.0)
+        + grenade(9, "incendiary", 10.5, 12.0, "Mid", lineup=FOE, side="CT", x=9.0)
+        + grenade(10, "smoke", 2.0, 30.0, "Ramp", x=10.0)
     )
-    s = one([row("pistol")], LOBBY, events=events)
-    assert sorted((g.grenade_type, g.side, g.x, g.seconds) for g in s.grenades) == [
-        ("incendiary", "CT", 9.0, 12.0),
-        ("molotov", "T", 4.0, 6.5),  # a fire's seconds is its landing
-        ("smoke", "CT", 3.0, 4.0),
-        ("smoke", "T", 1.0, 3.0),
-        ("smoke", "T", 6.0, 12.0),
+    bursts = [
+        burst(1, 4.5, 26.5, x=101.0),  # burning at 12
+        burst(2, 14.5, 36.5, x=102.0),  # bursts after 12
+        burst(3, 5.0, 27.0, x=103.0),  # the opponent's, burning
+        burst(4, 6.5, 13.5, x=104.0),  # burning
+        burst(5, 2.5, 9.5, x=105.0),  # out at 9.5
+        burst(6, 12.0, 34.0, x=106.0),  # bursts at the moment exactly
+        burst(7, 1.0, 12.0, x=107.0),  # expires at the moment exactly
+        burst(8, 5.0, 12.0, x=108.0),  # burns until exactly 12
+        burst(9, 12.0, 17.5, x=109.0),  # lit at 12
+        burst(10, 3.0, None, x=110.0),  # no expiry recorded: still burning
     ]
+    s = one([row("pistol")], LOBBY, events=events, bursts=bursts)
+    assert sorted((g.grenade_type, g.side, g.x, g.seconds) for g in s.grenades) == [
+        ("incendiary", "CT", 109.0, 12.0),
+        ("molotov", "T", 104.0, 6.5),
+        ("smoke", "CT", 103.0, 5.0),
+        ("smoke", "T", 101.0, 4.5),
+        ("smoke", "T", 106.0, 12.0),
+        ("smoke", "T", 110.0, 3.0),
+    ]
+
+
+def test_a_grenade_with_no_burst_is_not_in_the_picture() -> None:
+    """A smoke the game recorded no burst for is still named by the line
+    (its place is the trajectory's), but the picture draws only bursts."""
+    events = grenade(1, "smoke", 3.0, 30.0, "Garage")
+    s = one([row("pistol")], LOBBY, events=events)
+    assert s.grenades == [] and [u.grenade_type for u in s.utility] == ["smoke"]
 
 
 # -- The three lineup filters (Winston's Q1) --------------------------------------
@@ -519,7 +582,8 @@ def test_the_opponent_makes_no_route_no_site_and_no_line_utility() -> None:
     )
     deaths = [death("y", 10.0, side="T", lineup=FOE, area="BombsiteB")]
     events = grenade(1, "smoke", 3.0, 30.0, "Garage", lineup=FOE)
-    s = one([row("pistol")], ticks, deaths=deaths, events=events)
+    s = one([row("pistol")], ticks, deaths=deaths, events=events,
+            bursts=[burst(1, 4.5, 26.5)])
     assert s.sites == [] and [g.players for g in s.groups] == [1]
     assert s.utility == []
     assert len(s.alive) == 2 and len(s.grenades) == 1 and len(s.deaths) == 0
@@ -630,9 +694,6 @@ def test_every_caption(fields, caption) -> None:
         ("picture_seconds", 11.0, "Kuvan hetki: 11 s freezetimen"),
         ("picture_seconds", 11.0, "CT: sijainnit 11 s näytepisteessä"),
         ("before_death_seconds", 2.5, "tai 2,5 s ennen kierroksen"),
-        ("fire_burn_seconds", 6.0, "syttynyt alle 6 s ennen"),
-        ("fire_airburst_seconds", 1.99, "räjähdys tuli 1,99 s heitosta"),
-        ("fire_airburst_seconds", 1.8, "räjähdys tuli 1,8 s heitosta"),
         ("sample_seconds", [3.0, 6.0, 9.0], "Näytepisteet 3-9 s"),
         ("sample_seconds", [3.0, 6.0, 9.0], " 9 s asti"),
         ("sample_interval_seconds", 2.0, " 2 sekunnin välein"),
@@ -644,6 +705,15 @@ def test_every_caption(fields, caption) -> None:
 def test_the_legend_states_each_rule_from_the_report(field, value, text) -> None:
     rules = RULES.model_copy(update={field: value})
     assert text in _legend(rules, undated=False)
+
+
+def test_the_legend_states_the_game_recorded_windows_and_no_airburst_rule() -> None:
+    """Story 5.2: the 1.99 s airburst claim was measured false and is gone;
+    the legend says the windows are the game's own."""
+    text = _legend(RULES, undated=False)
+    assert "pelin omien tapahtumien mukaan" in text
+    assert "ei kirjannut syttymistä" in text
+    assert "1,99" not in text and "ilmassa" not in text
 
 
 def test_the_legend_states_the_undated_order_only_when_it_applies() -> None:
@@ -813,6 +883,9 @@ def _built(tmp_path: Path, image: bytes | None, demos=None):
                            t_s=1.0)
         smoke[1]["t_s"] = 30.0
         _append(archive, demo, "events", events_frame(smoke))
+        _append(archive, demo, "bursts", pl.DataFrame(
+            [{**burst(7, 1.5, 23.5), "map_demo_id": demo}], schema=BURSTS,
+            orient="row"))
         # Killed by no player (a fall), so only the both-teams table holds
         # it: the stage's lineup filter keeps a row whose victim or attacker
         # is the scouted team's.
@@ -891,6 +964,10 @@ def test_with_short_rounds_follows_the_reports_own_demo_order(
         callouts=load_callouts(
             load_settings(REAL_SETTINGS, env_files=()).league.map_pool
         ),
+        tracks=pl.concat(
+            [pl.read_parquet(archive.parsed_table(d, "tracks")) for d in demos]
+        ),
+        bursts=parsed("bursts"),
     )
     pistols = [r.map_demo_id for r in rebuilt.maps[0].short_rounds
                if (r.side, r.round_type) == ("T", "pistol")]
@@ -924,7 +1001,7 @@ def test_the_blocks_print_in_the_long_reports_order() -> None:
               for n, t in enumerate(["full", "half", "eco", "force", "pistol"], 1)]
     m = MapReport.model_construct(map_name="de_x", played_maps=[entry],
                                   short_rounds=rounds, picture=None)
-    html = "\n".join(_map_section(m, {}, RULES))
+    html = "\n".join(_map_section(m, {}, RULES, {"maps": [], "rounds": [], "n": []}, {}))
     assert re.findall(r"<h4>(.*?)</h4>", html) == [
         "PISTOOLI", "FORCE TAKUT", "ECO TAKUT", "PUOLIOSTOT", "DEFAULT"
     ]
@@ -1062,12 +1139,12 @@ def test_a_map_without_a_picture_or_a_sample_says_so() -> None:
     ]:
         m = MapReport.model_construct(map_name="de_x", played_maps=[entry],
                                       short_rounds=rounds, picture=picture)
-        html = "\n".join(_map_section(m, images, RULES))
+        html = "\n".join(_map_section(m, images, RULES, {"maps": [], "rounds": [], "n": []}, {}))
         assert html.count(f"Ei kuvia: {reason}") == 1
         assert html.count(f"Ei kuvaa: {NO_SAMPLE_FI}") == 1
     m = MapReport.model_construct(map_name="de_x", played_maps=[entry],
                                   short_rounds=rounds[:1], picture=TWO_FLOORS)
-    html = "\n".join(_map_section(m, {"guide.png": _png()}, RULES))
+    html = "\n".join(_map_section(m, {"guide.png": _png()}, RULES, {"maps": [], "rounds": [], "n": []}, {}))
     assert "<div class='cap'>Kuva 12 s</div>" in html
     assert html.count("Ei kierroksia: ") == 2  # once per side
 

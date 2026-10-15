@@ -1496,7 +1496,7 @@ def parse(
         ),
     ),
 ) -> None:
-    """Parse a demo into seven tables.
+    """Parse a demo into nine tables.
 
     Writes the ``parsed/<map_demo_id>/rounds.parquet``, ``ticks.parquet``,
     ``events.parquet``, ``lineups.parquet``, ``deaths.parquet``,
@@ -2427,6 +2427,12 @@ def _utility(stats: dict, rounds: int) -> list[str]:
             "grenades_sharing_an_entity_id",
             "Shared id",
             "grenades share the game's id within a round (an observation)",
+        ),
+        (
+            "bursts_without_grenade",
+            "Burst unmatched",
+            "smoke, fire, HE or flash bursts matched no grenade and are not in "
+            "the replay",
         ),
     ):
         count = int(stats.get(key, 0) or 0)
