@@ -315,9 +315,13 @@ REQUIRED_PARSED_TABLES = (
     "deaths",
     "match",
     "callouts",
-    "tracks",
-    "bursts",
 )
+
+#: The replay's tables (Story 5.2). **Not** in :data:`REQUIRED_PARSED_TABLES`:
+#: ``aggregate`` takes a demo parsed before them along with no replay, so
+#: every other archive test runs on such a demo; only a test of the replay
+#: needs them (:func:`require_replay`).
+REPLAY_TABLES = ("tracks", "bursts")
 
 
 def require_parsed(*map_demo_ids: str) -> Path:
@@ -365,6 +369,24 @@ def require_parsed(*map_demo_ids: str) -> Path:
                 "--all-teams"
             )
     return ARCHIVE_ROOT
+
+
+def require_replay(*map_demo_ids: str) -> Path:
+    """:func:`require_parsed`, and the replay's tables too -- or skip, saying
+    the demo was parsed before Story 5.2 and how to parse it again."""
+    root = require_parsed(*map_demo_ids)
+    for map_demo_id in map_demo_ids:
+        for name in REPLAY_TABLES:
+            table = root / "parsed" / map_demo_id / f"{name}.parquet"
+            if not table.is_file():  # pragma: no cover - depends on the machine
+                pytest.skip(
+                    f"Demo {map_demo_id} was parsed before Story 5.2: it has no "
+                    f"{name}.parquet ({table}), so the replay is not tested "
+                    f"against this archive. Run: uv run pappascout parse "
+                    f"{map_demo_id} --force"
+                )
+    return root
+
 
 #: A point cloud whose sites separate from each other: A is around cell 0 and
 #: B around cell 100. A cell is ``(area, cell_x, cell_y, cell_z)``.

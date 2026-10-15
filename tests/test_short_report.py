@@ -229,6 +229,8 @@ def build(
     rounds=(),
     bursts=(),
     tracks=NO_TRACKS,
+    picture=None,
+    track_step=0.25,
 ) -> list[ShortRound]:
     return short_rounds_for(
         rows,
@@ -241,6 +243,8 @@ def build(
         rounds=list(rounds),
         tracks=tracks,
         bursts=list(bursts),
+        picture=picture,
+        track_step=track_step,
     )
 
 
@@ -260,6 +264,7 @@ RULES = ShortReportRules(
     sample_seconds=GRID,
     sample_interval_seconds=3.0,
     track_seconds=0.25,
+    burst_seconds=0.5,
 )
 
 
@@ -709,10 +714,13 @@ def test_the_legend_states_each_rule_from_the_report(field, value, text) -> None
 
 def test_the_legend_states_the_game_recorded_windows_and_no_airburst_rule() -> None:
     """Story 5.2: the 1.99 s airburst claim was measured false and is gone;
-    the legend says the windows are the game's own."""
+    the legend says the windows are the game's own, and of a fire left out
+    only what the parse knows: no burn matched it (not that the game
+    recorded none)."""
     text = _legend(RULES, undated=False)
     assert "pelin omien tapahtumien mukaan" in text
-    assert "ei kirjannut syttymistä" in text
+    assert "tuli, johon ei osunut yhtään syttymistä" in text
+    assert "ei kirjannut" not in text
     assert "1,99" not in text and "ilmassa" not in text
 
 
@@ -728,6 +736,12 @@ def test_the_legend_states_the_undated_order_only_when_it_applies() -> None:
 
 
 # -- The picture's content ---------------------------------------------------------
+
+
+def _collected() -> dict:
+    """``render``'s empty replay collection, as ``render_short_report``
+    starts it."""
+    return {"maps": [], "rounds": [], "n": []}
 
 
 def _png(size: int = 100) -> bytes:
@@ -1001,7 +1015,7 @@ def test_the_blocks_print_in_the_long_reports_order() -> None:
               for n, t in enumerate(["full", "half", "eco", "force", "pistol"], 1)]
     m = MapReport.model_construct(map_name="de_x", played_maps=[entry],
                                   short_rounds=rounds, picture=None)
-    html = "\n".join(_map_section(m, {}, RULES, {"maps": [], "rounds": [], "n": []}, {}))
+    html = "\n".join(_map_section(m, {}, RULES, _collected(), {}))
     assert re.findall(r"<h4>(.*?)</h4>", html) == [
         "PISTOOLI", "FORCE TAKUT", "ECO TAKUT", "PUOLIOSTOT", "DEFAULT"
     ]
@@ -1139,12 +1153,12 @@ def test_a_map_without_a_picture_or_a_sample_says_so() -> None:
     ]:
         m = MapReport.model_construct(map_name="de_x", played_maps=[entry],
                                       short_rounds=rounds, picture=picture)
-        html = "\n".join(_map_section(m, images, RULES, {"maps": [], "rounds": [], "n": []}, {}))
+        html = "\n".join(_map_section(m, images, RULES, _collected(), {}))
         assert html.count(f"Ei kuvia: {reason}") == 1
         assert html.count(f"Ei kuvaa: {NO_SAMPLE_FI}") == 1
     m = MapReport.model_construct(map_name="de_x", played_maps=[entry],
                                   short_rounds=rounds[:1], picture=TWO_FLOORS)
-    html = "\n".join(_map_section(m, {"guide.png": _png()}, RULES, {"maps": [], "rounds": [], "n": []}, {}))
+    html = "\n".join(_map_section(m, {"guide.png": _png()}, RULES, _collected(), {}))
     assert "<div class='cap'>Kuva 12 s</div>" in html
     assert html.count("Ei kierroksia: ") == 2  # once per side
 
@@ -1424,7 +1438,7 @@ def test_the_ct_line_names_by_callout_and_split_position(tmp_path: Path) -> None
 
 def test_the_rules_name_the_short_grenades() -> None:
     assert SHORT_GRENADES == ("smoke", "molotov", "incendiary")
-    assert _rules([]).grenades == list(SHORT_GRENADES)
+    assert _rules([], None).grenades == list(SHORT_GRENADES)
 
 
 def _two_splits(tmp_path: Path, second_image: str):

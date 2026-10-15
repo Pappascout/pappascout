@@ -407,8 +407,9 @@ class LeagueSettings(_Section):
 class ParseSettings(_Section):
     """``[parse]`` -- the only section the ``parse`` stage sees.
 
-    The ``parse`` manifest's parameter hash is computed from this section and
-    demoparser2's version alone, so adjusting a threshold does not cause a
+    The ``parse`` manifest's parameter hash is computed from this section
+    and the code's own parse constants (``stages.parse._params_hash``), never
+    from another section, so adjusting a threshold does not cause a
     re-parse.
     """
 
@@ -485,6 +486,15 @@ class ParseSettings(_Section):
     #: drifts) is worse when measured: the median rises 15 -> 17 (Ancient)
     #: and 14 -> 19 (Nuke) and coverage does not improve at all.
     callout_z_tolerance_units: NonNegativeFloat = 72.0
+    #: How far horizontally, in game units, a fire's burn (the game's
+    #: ``inferno_startburn``) may be from its trajectory's last point to be
+    #: that fire's burn (Story 5.2). Measured 2026-10-15 on the archive's 16
+    #: distinct demos, 1 307 burns: 1 303 match at 64-109 units, 1 304 at
+    #: 111-256; the one more is a burn 110 units from its fire's end, 1 tick
+    #: after it. No pair changes and no burn gains a second candidate
+    #: between 64 and 256; the second appears at 384. The rationale is in
+    #: ``settings.toml``.
+    fire_match_units: Annotated[float, Field(gt=0.0, allow_inf_nan=False)] = 128.0
 
     # The equipment counter (``players_armed_buy_end``) **has no setting**.
     # Story 1.5's ``armed_player_equip_min`` measured an equipment value,

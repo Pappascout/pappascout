@@ -18,17 +18,20 @@ Both teams' tables, and the lineup filters
 ------------------------------------------
 :func:`with_short_rounds` is the report's **second builder**, and unlike
 :func:`~pappascout.domain.aggregate.build_report` it reads both teams'
-tables, because the picture draws both. The rule: the opponent's positions,
-deaths and grenades go **into the picture only**; every part of the line
-reads the scouted team alone, through its lineup -- **its sample points**
-(the routes, the site entries, the CT positions), **its deaths** (the site
-entries by death, the later sites, every *kuoli*), **its kills** (the later
-sites, by the attacker's area) and **its grenades** (the line's utility).
-``tests/test_short_report.py`` holds each one. **The opponent's time
-reaches the picture and its caption only**: the round's first death, of
-either team, moves the picture's moment; no part of the line reads that
-moment -- the CT positions are at their own 12 s sample point, not the
-picture's.
+tables, because the picture and the replay draw both. The rule: the
+opponent's positions, deaths and grenades go **into the picture and the
+replay, never the line**; every part of the line reads the scouted team
+alone, through its lineup -- **its sample points** (the routes, the site
+entries, the CT positions), **its deaths** (the site entries by death, the
+later sites, every *kuoli*), **its kills** (the later sites, by the
+attacker's area) and **its grenades** (the line's utility).
+``tests/test_short_report.py`` holds each one. **Only the scouted team's
+tracks carry** ``player_id`` (Story 5.2): the opponent is drawn, never
+named. **The opponent's time reaches the picture, its caption and the
+replay**: the round's first death, of either team, moves the picture's
+moment, and the replay runs to the round's end whoever ended it; no part of
+the line reads either -- the CT positions are at their own 12 s sample
+point, not the picture's.
 
 The picture's moment
 --------------------
@@ -52,12 +55,15 @@ What the picture draws (his answers of 2026-10-14):
   after a smoke's throw. Story 5.1 therefore drew a smoke from its throw
   and a fire for a nominal 7 s, and dropped every fire whose trajectory
   ended at its 2.000 s fuse as one that burst in the air and never burned.
-  **That rule was measured false** (2026-10-15, after the re-parse): 269 of
-  the archive's 297 fires at the fuse have their ``inferno_startburn`` and
-  burn as long as a landed one (a median 5.5 s), 40-80 units below the
-  trajectory's end where it fell -- as 1 137 of its 1 162 landed fires do.
-  Whether a fire burned is the game's event, not its timing: a fire with
-  **no** recorded burn is in neither the picture nor the line.
+  **That rule was measured false** (2026-10-15, the archive's 16 distinct
+  demos after the re-parse): 244 of its 270 fires at the fuse have an
+  ``inferno_startburn`` matched and burn as long as a landed one (a median
+  5.5 s), 40-80 units below the trajectory's end where it fell -- as 1 060
+  of its 1 082 landed fires do. Whether a fire burned is the game's event,
+  not its timing: a fire **no burn matched** (``parse``'s match by time and
+  place, ``[parse].fire_match_units``) is in neither the picture nor the
+  line. That says what the parse could pair, not that the game recorded no
+  burn.
 
 The replay (Story 5.2)
 ----------------------
@@ -65,9 +71,13 @@ Each short round carries :class:`~pappascout.domain.report.ShortReplay`:
 both teams' tracks (``parse``'s ``TRACKS``) to **the round's end** -- the
 tracks' last step is the round's end tick -- every death of the round at the
 kill's own moment and position, and every smoke, fire, HE and flash from its
-burst to its expiry, clipped to the end. **The opponent's rows go into the
-replay only**, as into the picture; only the scouted team's tracks carry the
-player id ``render`` names them by.
+burst to its expiry, clipped to the end. The opponent's tracks, deaths and
+grenades are drawn as in the picture and never reach the line (the rule
+above); only the scouted team's tracks carry the ``player_id`` ``render``
+names them by. The step is the one the tracks were **observed** at
+(:func:`_track_step`), and each track marks the steps where it changes the
+picture's floor (:attr:`~pappascout.domain.report.ReplayTrack.jumps`), so
+``render`` snaps there and computes nothing.
 
 The line
 --------
@@ -177,6 +187,7 @@ __all__ = [
     "PICTURE_BEFORE_DEATH_SECONDS",
     "SHORT_GRENADES",
     "REPLAY_GRENADES",
+    "REPLAY_BURST_SECONDS",
     "BOMB_WIN_REASONS",
     "picture_moment",
     "map_picture",
@@ -203,6 +214,10 @@ _FIRES = frozenset({"molotov", "incendiary"})
 #: The grenades the replay draws -- the report model's
 #: :data:`~pappascout.domain.report.ReplayGrenadeType`, read from it.
 REPLAY_GRENADES: tuple[str, ...] = get_args(ReplayGrenadeType)
+#: How long the replay shows an HE's or a flash's burst (the lead's decision
+#: 2 of 2026-10-15: "briefly at their burst"). The game records their effect
+#: as instant, so this is a drawing rule, written into the report's rules.
+REPLAY_BURST_SECONDS = 0.5
 #: The round win reasons (``ROUNDS.win_reason``) that say the bomb was
 #: planted, and how it ended. Measured 2026-10-14 over the archive's 724
 #: round rows: ``t_killed`` 278, ``ct_killed`` 270, ``bomb_exploded`` 90,
@@ -327,6 +342,8 @@ def short_rounds_for(
     rounds: Sequence[Mapping[str, Any]],
     tracks: pl.DataFrame,
     bursts: Sequence[Mapping[str, Any]],
+    picture: MapPicture | None,
+    track_step: float | None,
 ) -> list[ShortRound]:
     """One map's short rounds: per side (T, CT) and per
     :data:`SHORT_ROUND_TYPES` type, the :data:`SHORT_ROUNDS_PER_BLOCK`
@@ -348,6 +365,10 @@ def short_rounds_for(
             frame: a map's tracks are hundreds of thousands of rows, and only
             the shown rounds' are read.
         bursts: The map's ``BURSTS`` rows (Story 5.2).
+        picture: The map's picture, whose floors mark a track's floor
+            changes; ``None`` marks none.
+        track_step: The tracks' observed step (:func:`_track_step`);
+            ``None`` when no track was parsed, and then no round replays.
     """
     own = tuple(lineup_keys)
     own_set = set(own)
@@ -404,6 +425,8 @@ def short_rounds_for(
                     callouts,
                     burst_of,
                     tracks_by_round.get(key),
+                    picture.floors if picture is not None else (),
+                    track_step,
                 )
                 for key in outcome
             )
@@ -425,6 +448,8 @@ def _short_round(
     callouts: MapCallouts | None,
     burst_of: Mapping[tuple[str, int], Mapping[str, Any]],
     round_tracks: pl.DataFrame | None,
+    floors: Sequence[PictureFloor],
+    track_step: float | None,
 ) -> ShortRound:
     uncertain = _uncertain_callouts(callouts)
     time_ticks = [
@@ -556,7 +581,16 @@ def _short_round(
             and _finite(d["victim_x"], d["victim_y"], d["victim_z"])
         ],
         grenades=burning,
-        replay=_replay(round_tracks, timed_deaths, grenades, burst_of, key, own),
+        replay=_replay(
+            round_tracks,
+            timed_deaths,
+            grenades,
+            burst_of,
+            key,
+            own,
+            floors,
+            track_step,
+        ),
     )
 
 
@@ -567,13 +601,18 @@ def _replay(
     burst_of: Mapping[tuple[str, int], Mapping[str, Any]],
     key: RoundKey,
     own: set[str],
+    floors: Sequence[PictureFloor],
+    step: float | None,
 ) -> ShortReplay | None:
     """The round's replay (the module's docstring), or ``None`` when no
     track was parsed for it. The end is the tracks' last step: ``parse``
     makes the round's end tick that step."""
-    if round_tracks is None or round_tracks.is_empty():
+    if round_tracks is None or round_tracks.is_empty() or step is None:
         return None
-    step = sampling.TRACK_STEP_SECONDS
+
+    def floor(z: int) -> int | None:
+        return next((i for i, f in enumerate(floors) if f.holds(z)), None)
+
     end = float(round_tracks["t_s"].max())  # type: ignore[arg-type]
     tracks = []
     for (player, side, lineup), rows in sorted(
@@ -603,6 +642,11 @@ def _replay(
                 own=mine,
                 player_id=str(player) if mine else None,
                 points=encoded,
+                jumps=[
+                    j
+                    for j, (a, b) in enumerate(zip(points, points[1:]), start=1)
+                    if a is not None and b is not None and floor(a[2]) != floor(b[2])
+                ],
             )
         )
     replay_grenades = []
@@ -611,7 +655,6 @@ def _replay(
         if (
             burst is None
             or grenade["grenade_type"] not in REPLAY_GRENADES
-            or grenade["side"] not in ("T", "CT")
             or not 0 <= burst["burst_t_s"] <= end
             or not _finite(burst["x"], burst["y"], burst["z"])
         ):
@@ -825,7 +868,28 @@ def _ct_line(
     )
 
 
-def _rules(ticks: Sequence[Mapping[str, Any]]) -> ShortReportRules:
+def _track_step(tracks: pl.DataFrame) -> float | None:
+    """The step the tracks were **parsed** at: the commonest gap between two
+    of a round's distinct track moments (a round's end tick, between two
+    steps, makes one shorter gap). ``None`` when no track was parsed. The
+    legend and the replay state this, not the code's constant, so a report
+    says what its archive holds."""
+    gaps = (
+        tracks.select("map_demo_id", "round_no", "t_s")
+        .unique()
+        .sort("map_demo_id", "round_no", "t_s")
+        .select(pl.col("t_s").diff().over("map_demo_id", "round_no").round(6))
+        .drop_nulls()
+        .filter(pl.col("t_s") > 0)
+    )
+    if gaps.is_empty():
+        return None
+    return float(gaps["t_s"].mode().min())  # type: ignore[arg-type]
+
+
+def _rules(
+    ticks: Sequence[Mapping[str, Any]], track_step: float | None
+) -> ShortReportRules:
     grid = sorted(
         {
             _sample_seconds(t)
@@ -842,7 +906,8 @@ def _rules(ticks: Sequence[Mapping[str, Any]]) -> ShortReportRules:
         before_death_seconds=PICTURE_BEFORE_DEATH_SECONDS,
         sample_seconds=grid,
         sample_interval_seconds=steps.pop() if len(steps) == 1 else None,
-        track_seconds=sampling.TRACK_STEP_SECONDS,
+        track_seconds=track_step,
+        burst_seconds=REPLAY_BURST_SECONDS,
     )
 
 
@@ -880,6 +945,7 @@ def with_short_rounds(
         )
     }
     maps = []
+    track_step = _track_step(tracks)
     for map_report in report.maps:
         demos = [entry.map_demo_id for entry in map_report.played_maps]
         of_map = {
@@ -887,6 +953,7 @@ def with_short_rounds(
             for name, grouped in tables.items()
         }
         map_callouts = callouts.get(map_report.map_name)
+        picture = map_picture(map_report.map_name, map_callouts)
         maps.append(
             map_report.model_copy(
                 update={
@@ -901,14 +968,16 @@ def with_short_rounds(
                         rounds=of_map["rounds"],
                         tracks=tracks.filter(pl.col("map_demo_id").is_in(demos)),
                         bursts=of_map["bursts"],
+                        picture=picture,
+                        track_step=track_step,
                     ),
-                    "picture": map_picture(map_report.map_name, map_callouts),
+                    "picture": picture,
                 }
             )
         )
     # Validated again as a whole: ``model_copy`` does not run the validators.
     return Report.model_validate(
         report.model_copy(
-            update={"maps": maps, "short_report": _rules(ticks)}
+            update={"maps": maps, "short_report": _rules(ticks, track_step)}
         ).model_dump()
     )

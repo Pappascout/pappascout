@@ -131,8 +131,10 @@ and two further things that the schema alone does not see:
 
 Rerunning
 ---------
-The manifest's ``params_hash`` is computed from the ``[parse]`` section
-**only**, and ``tool_versions`` holds demoparser2 alone. Changing a
+The manifest's ``params_hash`` is computed from the ``[parse]`` section and
+the code's own parse constants (:func:`_params_hash`: the weapon
+classification, the track step and the burst rules), **never from another
+section**, and ``tool_versions`` holds demoparser2 alone. Changing a
 ``[thresholds]`` value therefore cannot invalidate the parse -- that is the
 whole point of AD-3's settings partition, and this stage does not even see
 the other sections.
@@ -314,6 +316,7 @@ def default_parser(settings: ParseSettings) -> DemoParser:
         callout_grid_units=settings.callout_grid_units,
         callout_z_weight=settings.callout_z_weight,
         callout_z_tolerance_units=settings.callout_z_tolerance_units,
+        fire_match_units=settings.fire_match_units,
     )
 
 
@@ -423,7 +426,9 @@ def _demo_fingerprint(archive: ArchivePaths, map_demo_id: str, demo_path: Path) 
 
 
 def _params_hash(settings: ParseSettings) -> str:
-    """Parameter hash: ``[parse]`` **and** the weapon classification digest.
+    """Parameter hash: ``[parse]``, the weapon classification digest, and the
+    code's constants that shape a table (Story 5.2): the replay's track step
+    and the burst-matching rules (``BURST_MATCH_TICKS``, ``BURST_EVENTS``).
 
     The kit counter reads the weapon list from the code and not from the
     settings, so the section's hash alone would leave a change to the list
@@ -436,14 +441,27 @@ def _params_hash(settings: ParseSettings) -> str:
     setting of the same name, and that would have to be fended off with a
     guard that nothing can trip. Nesting makes the collision impossible at
     the level of the structure.
+
+    The track step and the burst rules are code for the same reason as the
+    weapon list: the step is a domain constant (the replay's rate is not a
+    user's choice), and the burst events are the game's names, which only
+    the adapter may hold (AD-8). Imported here and not at the top, as in
+    :func:`default_parser`.
     """
+    from pappascout.adapters.demo_parser import BURST_EVENTS, BURST_MATCH_TICKS
+
     return compute_params_hash(
         {
             "parse": settings.model_dump(mode="json"),
             "weapon_classification": weapon_classification_digest(),
-            # Story 5.2: the replay's step is the domain's constant, not a
-            # setting, so it is hashed here or a change would not reparse.
             "track_step_seconds": TRACK_STEP_SECONDS,
+            "bursts": {
+                "match_ticks": BURST_MATCH_TICKS,
+                "events": {
+                    name: [expiry, sorted(types)]
+                    for name, (expiry, types) in BURST_EVENTS.items()
+                },
+            },
         }
     )
 
@@ -790,9 +808,9 @@ def _stats(
     deaths: pl.DataFrame,
     callouts: pl.DataFrame,
     match: pl.DataFrame,
+    tracks: pl.DataFrame,
+    bursts: pl.DataFrame,
     skipped_rounds: int = 0,
-    tracks: pl.DataFrame | None = None,
-    bursts: pl.DataFrame | None = None,
 ) -> dict[str, object]:
     """The numbers shown to the user, from the finished tables."""
     stats = _round_stats(df, skipped_rounds)
@@ -802,10 +820,8 @@ def _stats(
     stats.update(_death_stats(deaths))
     stats.update(_callout_stats(callouts))
     stats.update(_match_stats(match))
-    if tracks is not None:
-        stats.update(_replay_stats(tracks, "track_rows"))
-    if bursts is not None:
-        stats.update(_replay_stats(bursts, "bursts"))
+    stats.update(_replay_stats(tracks, "track_rows"))
+    stats.update(_replay_stats(bursts, "bursts"))
     return stats
 
 
@@ -1114,8 +1130,9 @@ def _schema_is_current(
     A matching manifest is not enough on its own -- the same reason as in
     :func:`pappascout.stages.classify._usable_result`. An output table's
     schema can change without the manifest's contents changing: the parameter
-    hash is computed from the ``[parse]`` section and demoparser2's version
-    (AD-3), and neither moves when ``EVENTS`` gains a new column. Without this
+    hash is computed from the ``[parse]`` section and the code's parse
+    constants, with demoparser2's version beside it (AD-3), and none moves
+    when ``EVENTS`` gains a new column. Without this
     check the old table would stay silently in force and would look up to
     date, until some later stage failed on it.
 
@@ -1223,7 +1240,10 @@ def _existing_stats(
         stats["match_unreadable"] = match
     else:
         stats.update(_match_stats(match))
-    for table, name, key in ((tracks, "tracks", "track_rows"), (bursts, "bursts", "bursts")):
+    for table, name, key in (
+        (tracks, "tracks", "track_rows"),
+        (bursts, "bursts", "bursts"),
+    ):
         if isinstance(table, str):
             stats[f"{name}_unreadable"] = table
         else:
@@ -1445,9 +1465,9 @@ def run(
         parsed.deaths,
         parsed.callouts,
         parsed.match,
-        parsed.skipped_rounds,
         parsed.tracks,
         parsed.bursts,
+        parsed.skipped_rounds,
     )
     # The buy-window numbers are computed **from the finished table**, so that
     # the knife round is not among them; see _buy_window_stats.

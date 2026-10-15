@@ -642,9 +642,10 @@ def _demo_unusable(
         "deaths",
         "match",
         "callouts",
-        "tracks",
-        "bursts",
     ):
+        # Not the replay's ``tracks`` and ``bursts`` (Story 5.2): a demo
+        # parsed before them is whole for every other number, so it loses
+        # only its replays (:func:`_read_replay_tables`), and the run names it.
         if not archive.resolve(parsed_table(map_demo_id, table)).is_file():
             return (
                 f"The parsed table {table}.parquet is not in the archive. "
@@ -780,8 +781,9 @@ def _aggregate(
         lineup_frames.append(_read_parsed(archive, demo, "lineups", LINEUPS))
         death_frames.append(_read_parsed(archive, demo, "deaths", DEATHS))
         round_frames.append(_read_parsed(archive, demo, "rounds", ROUNDS))
-        track_frames.append(_read_parsed(archive, demo, "tracks", TRACKS))
-        burst_frames.append(_read_parsed(archive, demo, "bursts", BURSTS))
+        tracks, bursts = _read_replay_tables(archive, demo)
+        track_frames.append(tracks)
+        burst_frames.append(bursts)
         map_names[demo] = _read_map_name(archive, demo)
         point_clouds[demo] = _read_point_cloud(archive, demo)
 
@@ -1676,6 +1678,26 @@ def _read_parsed(
     return _in_schema_order(df, schema)
 
 
+def _read_replay_tables(
+    archive: ArchivePaths, map_demo_id: str
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """The demo's ``tracks`` and ``bursts`` (Story 5.2), or both empty when
+    either file is absent: a demo parsed before Story 5.2 keeps every other
+    number and loses only its replays -- never a replay with its grenades
+    missing. The stage names such demos (``demos_without_replay``). A table
+    that is present is held to its contract as every other table is."""
+    paths = [
+        archive.resolve(parsed_table(map_demo_id, table))
+        for table in ("tracks", "bursts")
+    ]
+    if not all(path.is_file() for path in paths):
+        return pl.DataFrame(schema=TRACKS), pl.DataFrame(schema=BURSTS)
+    return (
+        _read_parsed(archive, map_demo_id, "tracks", TRACKS),
+        _read_parsed(archive, map_demo_id, "bursts", BURSTS),
+    )
+
+
 def _in_schema_order(df: pl.DataFrame, schema: Schema) -> pl.DataFrame:
     """Put the columns into the order the contract gives.
 
@@ -2049,4 +2071,15 @@ def _stats(report: Report, sources: TeamSources) -> dict[str, Any]:
         "missing_demos": [
             {"match": m.match, "reason": m.reason} for m in report.missing_demos
         ],
+        # Story 5.2: the demos whose shown rounds have no replay -- parsed
+        # before the replay's tables, or with no track for the round. From
+        # the report, so a skipped run names them too.
+        "demos_without_replay": sorted(
+            {
+                r.map_demo_id
+                for m in report.maps
+                for r in m.short_rounds or []
+                if r.replay is None
+            }
+        ),
     }

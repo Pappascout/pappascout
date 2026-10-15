@@ -354,9 +354,9 @@ is cut out of this frame before it is reduced to the grid
 (:meth:`Demoparser2Adapter._build_tracks_frame`), so the replay costs no read
 of its own. Its grenades' windows are six light event reads
 (:data:`BURST_EVENTS`), matched to the trajectories the events table already
-holds. Measured on the archive's 17 demos: 6.6 MB of tracks and 0.2 MB of
-bursts in all, and about 5 s more per demo (22.0 s against 17.2 s, one demo,
-warm).
+holds. Measured on the archive's 16 distinct demos (2026-10-15): 6.2 MB of
+tracks and 0.16 MB of bursts in all, 8.0 MB of ``parsed/``, and about 5 s
+more per demo (22.0 s against 17.2 s, one demo, warm).
 
 **The threshold stays.** "The nearest cell is always found" is not coverage:
 the measured maximum distance is 1,074 units, and without a threshold the
@@ -676,17 +676,16 @@ BURST_EVENTS: dict[str, tuple[str | None, frozenset[str]]] = {
     "hegrenade_detonate": (None, frozenset({"he"})),
     "flashbang_detonate": (None, frozenset({"flashbang"})),
 }
-#: The fire's burn has an entity of its own, so it is matched to its
-#: trajectory by time and place: the trajectory's last point within this
-#: many ticks of the burn ...
+#: How many ticks a burst may come after its trajectory's last tick (a
+#: smoke's, HE's or flash's window), and how far from it a fire's burn may be
+#: in either direction. A fire's burn has an entity of its own, so it is
+#: matched to its trajectory by time and by place (``[parse]``
+#: ``fire_match_units``, horizontally).
 #:
 #: Measured 2026-10-15 on two demos (183 burns): the burn is 0 or 1 tick
-#: after the trajectory's end, never more (``-1`` once).
+#: after the trajectory's end, never more (``-1`` once). ``parse`` hashes
+#: this and :data:`BURST_EVENTS`, so a change reparses the archive.
 BURST_MATCH_TICKS = 2
-#: ... and this many units of it horizontally. Measured on the same burns:
-#: a median 3.4-4.4 units, the 95th percentile 25. The height is not compared:
-#: a fire that burst at its fuse burns where it fell, 40-80 units lower.
-FIRE_MATCH_UNITS = 64.0
 
 #: The columns the ``player_hurt`` and ``player_death`` events must have. Both
 #: offer all four in demoparser2 0.42.0.
@@ -944,7 +943,6 @@ class _UtilityCounts:
     throwers_without_row: int = 0
 
 
-
 @dataclass
 class _Trajectory:
     """One grenade of the events table with its ticks (Story 5.2): what
@@ -958,6 +956,7 @@ class _Trajectory:
     end_tick: int | None = None
     end_x: float | None = None
     end_y: float | None = None
+
 
 @dataclass(frozen=True)
 class _CloudCounts:
@@ -1154,6 +1153,10 @@ class Demoparser2Adapter:
             read settings, and a neutral default means "measure at the
             anchor", which is exactly what this class did before the buy
             window existed. The stage hands over the right value.
+        fire_match_units: How far horizontally, in game units, a fire's burn
+            may be from its trajectory's last point
+            (``[parse].fire_match_units``, Story 5.2). The default is the
+            measured value, as the callout grid's are.
     The armed count has no settings: the rule is "armour and at least one
     weapon in hand", and the weapon list is :mod:`pappascout.constants`. A
     change to the list invalidates the archive through ``stages.parse``'s
@@ -1174,6 +1177,7 @@ class Demoparser2Adapter:
         callout_grid_units: int = 32,
         callout_z_weight: float = 1.0,
         callout_z_tolerance_units: float = 72.0,
+        fire_match_units: float = 128.0,
     ) -> None:
         self.exclude_weapons = tuple(exclude_weapons)
         self.fallback_death = fallback_death
@@ -1182,6 +1186,7 @@ class Demoparser2Adapter:
         self.callout_grid_units = int(callout_grid_units)
         self.callout_z_weight = float(callout_z_weight)
         self.callout_z_tolerance_units = float(callout_z_tolerance_units)
+        self.fire_match_units = float(fire_match_units)
         self.diagnostics: ParseDiagnostics | None = None
         #: Why the map name could not be got from the header; set at the
         #: moment of reading and passed on into the diagnostics. Cleared at
@@ -3222,7 +3227,7 @@ class Demoparser2Adapter:
             frame.loc[frame["tick"].isin(list(segment_of)), columns]
         ).select(
             pl.col("tick").cast(pl.Int64),
-            pl.col("steamid").cast(pl.Utf8).alias("player_id"),
+            _thrower_id().alias("player_id"),
             pl.col(_X).cast(pl.Float64).alias("x"),
             pl.col(_Y).cast(pl.Float64).alias("y"),
             pl.col(_Z).cast(pl.Float64).alias("z"),
@@ -3260,7 +3265,11 @@ class Demoparser2Adapter:
             )
             .join(pl.DataFrame(who), on=["_segment", "player_id"], how="inner")
             .with_columns(
-                ((pl.col("tick") - pl.col("_start")) / tick_rate).alias("t_s"),
+                seconds_since_freeze_end(
+                    pl.col("tick"),  # type: ignore[arg-type]
+                    pl.col("_start"),  # type: ignore[arg-type]
+                    tick_rate,
+                ).alias("t_s"),
                 pl.lit(None, dtype=pl.Int32).alias("round_no"),
             )
         )
@@ -3272,7 +3281,8 @@ class Demoparser2Adapter:
         schema = {name: TRACKS[name] for name in TRACKS_ADAPTER_COLUMNS}
         if frame.is_empty():
             return pl.DataFrame(schema=schema)
-        return frame.select(TRACKS_ADAPTER_COLUMNS).cast(schema)  # type: ignore[arg-type]
+        selected = frame.select(TRACKS_ADAPTER_COLUMNS)
+        return selected.cast(schema)  # type: ignore[arg-type]
 
     def _build_bursts_frame(
         self,
@@ -3289,8 +3299,13 @@ class Demoparser2Adapter:
         entity id, and it is matched by that id **inside the trajectory's
         window** -- the id is recycled, even within a round. A fire's burn
         has an entity of its own and is matched by time and place
-        (:data:`BURST_MATCH_TICKS`, :data:`FIRE_MATCH_UNITS`). A trajectory
-        gets one burst at most.
+        (:data:`BURST_MATCH_TICKS`, ``fire_match_units``), the nearest
+        first. A trajectory gets one burst at most.
+
+        **An expiry is its own burst's**: the first expiry of the burst's id
+        after it and **before the id's next burst**. The id is recycled, so
+        without the bound a smoke the game recorded no expiry for took a
+        later smoke's (10 smokes on the archive's 16 demos, 2026-10-15).
 
         Returns:
             ``(the table, the bursts that matched no trajectory)``.
@@ -3308,13 +3323,19 @@ class Demoparser2Adapter:
                 for row in self._burst_event(parser, expiry_name, original_path):
                     expiries[row["entityid"]].append(row["tick"])
             fire = expiry_name == "inferno_expire"
+            burst_rows = self._burst_event(parser, name, original_path)
+            bursts_of: dict[int, list[int]] = defaultdict(list)
+            for row in burst_rows:
+                bursts_of[row["entityid"]].append(row["tick"])
+            for ticks in bursts_of.values():
+                ticks.sort()
             candidates = [
                 t
                 for group in by_entity.values()
                 for t in group
                 if t.grenade_type in types
             ]
-            for row in self._burst_event(parser, name, original_path):
+            for row in burst_rows:
                 tick = row["tick"]
                 if fire:
                     near = [
@@ -3328,7 +3349,7 @@ class Demoparser2Adapter:
                             (row["x"] - t.end_x) ** 2 + (row["y"] - t.end_y) ** 2
                         )
                         ** 0.5
-                        < FIRE_MATCH_UNITS
+                        < self.fire_match_units
                     ]
                     near.sort(
                         key=lambda t: (
@@ -3358,8 +3379,15 @@ class Demoparser2Adapter:
                 if expiry_name is None:
                     end: int | None = tick
                 else:
+                    same = bursts_of[row["entityid"]]
+                    after = bisect_right(same, tick)
+                    until = same[after] if after < len(same) else None
                     end = min(
-                        (t for t in expiries.get(row["entityid"], []) if t > tick),
+                        (
+                            t
+                            for t in expiries.get(row["entityid"], [])
+                            if t > tick and (until is None or t < until)
+                        ),
                         default=None,
                     )
                 rows.append(
@@ -3393,7 +3421,8 @@ class Demoparser2Adapter:
         frame = self._event(parser, name, original_path)
         if frame is None:
             return []
-        missing = [c for c in ("tick", "entityid", "x", "y", "z") if c not in frame.columns]
+        fields = ("tick", "entityid", "x", "y", "z")
+        missing = [c for c in fields if c not in frame.columns]
         if missing:
             raise ParseError(
                 f"demoparser2's {name!r} event of demo {original_path.name} "

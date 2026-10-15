@@ -429,6 +429,25 @@ callout_z_tolerance_units = 72
 # "Etäisyys ruutuun" kertovat kattavuuden ja jakauman ilman uutta kalibrointia.
 area_snap_units = 256
 
+# Tulen syttymisen (pelin inferno_startburn) suurin vaakaetäisyys pelin
+# yksiköissä lentoradan viimeisestä pisteestä, jotta syttyminen on sen
+# tulen oma (Story 5.2). Syttymisellä on oma entiteettinsä, joten se
+# yhdistetään ajan (enintään 2 tickiä) ja paikan mukaan, lähin ensin.
+#
+# [mitattu 2026-10-15, arkiston 16 eri demoa, 1 307 syttymistä]
+#
+#   säde      osuu         syttymisiä joilla kaksi ehdokasta
+#   64-109    1303/1307    1
+#   111-256   1304/1307    1      <- valittu 128
+#   384       1304/1307    2
+#   512       1304/1307    3
+#
+# 64:stä 128:aan tulee yksi syttyminen lisää: 110 yksikön päässä tulen
+# lentoradan lopusta, 1 tick sen jälkeen. Mikään pari ei vaihdu, eikä
+# yhdellekään syttymiselle tule toista ehdokasta. Kolmella osumattomalla ei
+# ole tulen lentorataa sekunnin sisällä lainkaan.
+fire_match_units = 128
+
 # Kalustolaskurilla players_armed_buy_end ei ole asetusta: se on havainto
 # (panssari ja ase hallussa), ja aseluettelo on src/pappascout/constants.py:ssä.
 # Story 1.5:n armed_player_equip_min poistui -- ks. domain/models.py:n

@@ -2329,6 +2329,7 @@ PORT_WIRING: dict[str, str | None] = {
     "callout_grid_units": "callout_grid_units",
     "callout_z_weight": "callout_z_weight",
     "callout_z_tolerance_units": "callout_z_tolerance_units",
+    "fire_match_units": "fire_match_units",
 }
 
 #: Values that differ **both** from the production settings **and** from the
@@ -2345,6 +2346,7 @@ DISTINCT_SETTINGS: dict[str, object] = {
     "callout_grid_units": 96,
     "callout_z_weight": 4.5,
     "callout_z_tolerance_units": 33.0,
+    "fire_match_units": 77.0,
 }
 
 

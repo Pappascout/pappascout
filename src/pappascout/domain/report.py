@@ -552,17 +552,22 @@ __all__ = [
 #: :meth:`Report._check_the_short_report_is_whole` keeps the two apart --
 #: and the gate refuses the old file before that reading can happen.
 #:
-#: **23.0.0 (Story 5.2): the replay -- a new required field, a removed one
-#: and a changed meaning, the 13.0.0 case.** :attr:`ShortRound.replay` is
-#: **required** (``None`` only for a round with no track), so a 22.0.0 file
-#: does not validate; :class:`ShortReportRules` drops ``fire_burn_seconds``
-#: and ``fire_airburst_seconds``, which ``extra="forbid"`` refuses in an old
+#: **23.0.0 (Story 5.2): the replay -- new required fields, removed ones
+#: and a changed meaning, the 13.0.0 case.** Three fields are **required**
+#: with no default, so a 22.0.0 file does not validate:
+#: :attr:`ShortRound.replay` (``None`` only for a round with no track),
+#: :attr:`ShortReportRules.track_seconds` (``None`` only when no track was
+#: parsed) and :attr:`ShortReportRules.burst_seconds`;
+#: ``tests/data/schema_changes.json`` lists all three.
+#: :class:`ShortReportRules` drops ``fire_burn_seconds`` and
+#: ``fire_airburst_seconds``, which ``extra="forbid"`` refuses in an old
 #: file; and :class:`ShortGrenade` changes meaning -- its moment is the
 #: game's own **burst** and its position the burst's (``parse``'s ``BURSTS``
 #: table), where 22.0.0 drew a smoke from its throw and a fire for a nominal
 #: 7 s from its trajectory's end, and left out every fire that burst at its
-#: fuse. That rule was measured false (2026-10-15): 269 of the archive's 297
-#: such fires burned, as long as landed ones (a median 5.5 s).
+#: fuse. That rule was measured false (2026-10-15, the archive's 16
+#: distinct demos): 244 of 270 such fires have a burn matched, as 1 060 of
+#: 1 082 landed ones do, and they burn as long (a median 5.5 s).
 REPORT_SCHEMA_VERSION = "23.0.0"
 
 #: What the newest version changed, in one sentence, for the message a stage
@@ -3140,12 +3145,19 @@ class ReplayTrack(_Node):
     ``own`` marks the scouted team; only its players carry their
     ``player_id``, which ``render`` names them by from the team's roster
     (the "nimet" toggle). The opponent stays nameless: the report is about
-    the scouted team."""
+    the scouted team.
+
+    ``jumps`` are the steps that are on another floor of the picture than
+    the step before them (:attr:`MapPicture.floors`, Nuke's two): the
+    replay **snaps** to such a step instead of sliding across the picture.
+    ``aggregate`` marks them, so ``render`` does not decide what a floor
+    change is."""
 
     side: Side
     own: bool
     player_id: str | None
     points: str = Field(min_length=1)
+    jumps: list[int]
 
     @classmethod
     def encode(cls, steps: Sequence[tuple[int, int, int] | None]) -> str:
@@ -3157,10 +3169,11 @@ class ReplayTrack(_Node):
 
     def steps(self) -> list[tuple[int, int, int] | None]:
         """The track's steps, decoded from :attr:`points`."""
-        return [
-            None if not step else tuple(int(v) for v in step.split(","))  # type: ignore[misc]
-            for step in self.points.split(";")
-        ]
+        steps: list[tuple[int, int, int] | None] = []
+        for step in self.points.split(";"):
+            x, y, z = (int(v) for v in step.split(",")) if step else (0, 0, 0)
+            steps.append((x, y, z) if step else None)
+        return steps
 
     @model_validator(mode="after")
     def _check_only_own_players_are_named(self) -> ReplayTrack:
@@ -3170,6 +3183,15 @@ class ReplayTrack(_Node):
             raise ValueError(
                 "a track's points are 'x,y,z' steps joined by ';', its "
                 "trailing steps where nobody is seen dropped"
+            )
+        steps = self.steps()
+        if self.jumps != sorted(set(self.jumps)) or any(
+            not 0 < j < len(steps) or steps[j] is None or steps[j - 1] is None
+            for j in self.jumps
+        ):
+            raise ValueError(
+                "a track's jumps are the ascending, distinct steps that follow "
+                "a seen step and are seen themselves"
             )
         return self
 
@@ -3408,8 +3430,14 @@ class ShortReportRules(_Node):
     before_death_seconds: float = Field(ge=0)
     sample_seconds: list[float]
     sample_interval_seconds: float | None
-    #: Story 5.2: the replay's step, ``parse``'s track step.
-    track_seconds: float = Field(gt=0)
+    #: Story 5.2: the replay's step **as observed in the parsed tracks**
+    #: (the commonest step between two of a round's track rows), not the
+    #: code's constant: the legend states what was parsed. ``None`` when no
+    #: track was parsed (a demo parsed before Story 5.2).
+    track_seconds: float | None = Field(gt=0)
+    #: Story 5.2: how long the replay shows an HE's or a flash's burst,
+    #: whose effect the game records as instant.
+    burst_seconds: float = Field(gt=0)
 
 
 class PictureFit(_Node):

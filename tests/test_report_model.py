@@ -1751,8 +1751,9 @@ MEANING_ONLY: dict[str, str] = _SCHEMA_CHANGES_FILE["meaning_only"]
 
 
 def _with_a_short_round(report: Report) -> Report:
-    """``report`` with a short report of one round carrying a replay, so a
-    path under ``maps[].short_rounds[]`` (23.0.0's) is reachable."""
+    """``report`` with a short report of one round carrying a replay, so
+    23.0.0's paths -- under ``maps[].short_rounds[]`` and ``short_report``
+    -- are reachable."""
     from test_short_report import RULES, short
 
     from pappascout.domain.report import ShortReplay

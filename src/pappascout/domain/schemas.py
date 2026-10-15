@@ -584,10 +584,16 @@ BURSTS: Schema = {
     # The trajectory in EVENTS; unique in this table, one burst per grenade.
     "grenade_no": pl.Int32,
     "burst_t_s": pl.Float64,  # s -- the burst, since the round's freeze end
-    # s -- the expiry: a smoke's smokegrenade_expired (measured 22.0625 s
-    # after its burst, 73/73) and a fire's inferno_expire (0.98-7.03 s).
-    # EQUAL TO burst_t_s for HE and flash, whose effect is instant; NULL when
-    # the game recorded no expiry (the demo ended first).
+    # s -- the expiry: a smoke's smokegrenade_expired and a fire's
+    # inferno_expire (0.98-7.03 s on one demo). Measured on the archive's 16
+    # distinct demos (2026-10-15): every one of the 1 496 smoke expiries is
+    # 22.0625 s after its burst; the other 148 smokes have none, and every
+    # one of them burst under 22.0625 s before its round's end.
+    # EQUAL TO burst_t_s for HE and flash, whose effect is instant. A smoke's
+    # or fire's expiry is ITS OWN: the first expiry of its entity id after the
+    # burst and BEFORE THE ID'S NEXT BURST -- the id is recycled, and without
+    # the bound a smoke with no expiry of its own took a later smoke's. NULL
+    # only when no such expiry exists.
     "end_t_s": pl.Float64,
     # The burst event's own position: a fire burns where it fell, a median
     # 40-80 units below the trajectory's end when it burst at its fuse.

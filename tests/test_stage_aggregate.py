@@ -270,14 +270,14 @@ def build_archive(
         callouts_frame(demo, (callouts or {}).get(demo, ())).write_parquet(
             archive.parsed_table(demo, "callouts")
         )
-        # Story 5.2: a step of the replay's track for every player of the
+        # Story 5.2: two steps of the replay's track for every player of the
         # tick rows above, and no burst.
         pl.DataFrame(
             [
                 {
                     **{k: row[k] for k in ("map_demo_id", "round_raw", "round_no")},
                     **{k: row[k] for k in ("player_id", "lineup_key", "side")},
-                    "t_s": 0.0,
+                    "t_s": t_s,
                     "x": row["x"],
                     "y": row["y"],
                     "z": row["z"],
@@ -286,6 +286,7 @@ def build_archive(
                 for row in ticks.unique(["round_no", "player_id"]).iter_rows(
                     named=True
                 )
+                for t_s in (0.0, 0.25)
             ],
             schema=TRACKS,
             orient="row",
@@ -479,14 +480,13 @@ def test_a_demo_without_parsed_tables_is_reported_missing(tmp_path: Path) -> Non
         "deaths",
         "match",
         "callouts",
-        "tracks",
-        "bursts",
     ],
 )
 def test_each_required_parsed_table_is_guarded_on_its_own(
     tmp_path: Path, table: str
 ) -> None:
-    """Each of the nine tables is named when it is absent.
+    """Each of the seven required tables is named when it is absent. The
+    replay's two are not required (the next test).
 
     One shared test that removes a single table leaves the rest unguarded:
     ``_demo_unusable`` returns the first absence, so a table near the head of
@@ -512,6 +512,33 @@ def test_each_required_parsed_table_is_guarded_on_its_own(
     assert [m.match for m in report.missing_demos] == ["Nuke_vs_b"]
     assert f"{table}.parquet" in report.missing_demos[0].reason
     assert [m.map_name for m in report.maps] == ["de_ancient"]
+
+
+@pytest.mark.parametrize("table", ["tracks", "bursts"])
+def test_a_demo_parsed_before_the_replay_loses_only_its_replays(
+    tmp_path: Path, table: str
+) -> None:
+    """Story 5.2: a demo with no ``tracks`` or no ``bursts`` (parsed before
+    them) stays in the sample with every other number; its shown rounds have
+    no replay -- not one with its grenades missing -- and the run names it.
+    """
+    archive = build_archive(tmp_path, {"Ancient_vs_a": TEAM, "Nuke_vs_b": TEAM})
+    archive.parsed_table("Nuke_vs_b", table).unlink()
+
+    result = run(archive)
+    report = read_report(archive)
+    assert report.missing_demos == []
+    assert report.sample.demos == 2
+    shown = {
+        r.map_demo_id: r.replay
+        for m in report.maps
+        for r in m.short_rounds or []
+    }
+    assert shown["Nuke_vs_b"] is None and shown["Ancient_vs_a"] is not None
+    assert result.stats["demos_without_replay"] == ["Nuke_vs_b"]
+    assert "No replay" in _render_aggregate(result) and "Nuke_vs_b" in (
+        _render_aggregate(result)
+    )
 
 
 def test_no_usable_demo_is_an_error_that_names_the_reason(tmp_path: Path) -> None:

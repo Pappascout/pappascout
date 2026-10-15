@@ -1500,7 +1500,8 @@ def parse(
 
     Writes the ``parsed/<map_demo_id>/rounds.parquet``, ``ticks.parquet``,
     ``events.parquet``, ``lineups.parquet``, ``deaths.parquet``,
-    ``callouts.parquet`` and ``match.parquet`` tables and their manifest.
+    ``callouts.parquet``, ``match.parquet``, ``tracks.parquet`` and
+    ``bursts.parquet`` tables and their manifest.
     If the manifest matches, the stage is skipped and the demo is not read
     again.
     """
@@ -1613,6 +1614,7 @@ def _render_parse(result: StageResult, regulation_rounds: int) -> str:
     lines.extend(_map_name(stats))
     lines.extend(_deaths(stats, rounds))
     lines.extend(_lineups(stats))
+    lines.extend(_replay(stats))
 
     if "tick_rate" in stats and not stats.get("tick_rate_measured", True):
         lines.append(
@@ -2622,6 +2624,27 @@ def _map_name(stats: dict) -> list[str]:
     return lines
 
 
+def _replay(stats: dict) -> list[str]:
+    """The replay's tables (Story 5.2) for the ``parse`` output: the track
+    rows and the bursts, from the finished tables, so a skipped run shows
+    them too. A demo with no track row gets no replay in the short report,
+    and the row says so rather than leave it to be noticed there."""
+    lines = []
+    for key, label in (("tracks", "Replay tracks"), ("bursts", "Replay bursts")):
+        if f"{key}_unreadable" in stats:
+            lines.append(
+                _line(label, f"no counts obtained ({stats[f'{key}_unreadable']})")
+            )
+    if lines:
+        return lines
+    if "track_rows" not in stats:
+        return []
+    rows, bursts = int(stats["track_rows"] or 0), int(stats.get("bursts", 0) or 0)
+    if not rows:
+        return [_line("Replay", "no track rows -- no round of this demo can replay")]
+    return [_line("Replay", f"{rows} track rows, {bursts} grenade bursts")]
+
+
 @app.command("classify")
 def classify(
     target: str = typer.Argument(
@@ -2954,6 +2977,15 @@ def _render_aggregate(result: StageResult) -> str:
                     for name in SAMPLE_BUCKETS
                     if name in sample
                 ),
+            )
+        )
+
+    for demo in stats.get("demos_without_replay") or ():
+        lines.append(
+            _line(
+                "No replay",
+                f"{demo}: its short-report rounds have no replay (no tracks "
+                f"were parsed). Run: uv run pappascout parse {demo} --force",
             )
         )
 

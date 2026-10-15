@@ -28,10 +28,22 @@ crosses, each in its side's colour: CT blue, T red.
 **The replay** (Story 5.2) is each round's
 :attr:`~pappascout.domain.report.ShortRound.replay`, projected by the same
 fits into whole pixels and embedded once as JSON, with the map's image once
-per map; a small inline script draws it on a canvas. No library and no file
-to fetch. The blob escapes ``<``, so a player's name cannot close its
-script element; the names reach the page only as canvas text, never as
-markup.
+per map and the canvas sized by that map's own image; a small inline script
+draws it on a canvas. No library and no file to fetch. The blob escapes
+``<``, so a player's name cannot close its script element; the names reach
+the page only as canvas text, never as markup. The script decides nothing
+the report has not: it snaps where a track marks a floor change
+(:attr:`~pappascout.domain.report.ReplayTrack.jumps`), shows an HE or a
+flash for the rules' ``burst_seconds``, and states the rules' observed
+track step.
+
+How a track is drawn between its steps: a straight line between two seen
+steps, a snap at a marked floor change, **the nearer seen step across a
+gap** (a step with no row), nothing before the first seen step, and
+**nothing after the last one**, so a player is never drawn alive past his
+death -- his dot goes at his last step seen alive, up to one step before
+his cross appears. The last step is the round's end tick, at the round's
+end and not on the step grid, and the slider reaches it.
 """
 
 from __future__ import annotations
@@ -40,7 +52,7 @@ import base64
 import html
 import io
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from PIL import Image, ImageDraw, UnidentifiedImageError
@@ -93,7 +105,6 @@ FIRE_FILL = (249, 115, 22, 200)
 HE_RADIUS = 11
 FLASH_RADIUS = 9
 FLASH_FILL = (255, 255, 255, 210)
-BURST_SHOWN_SECONDS = 0.5
 
 TITLE_FI = "{team} ANALYYSI"
 PLAYED_MAPS_FI = "PELATUT KARTAT"
@@ -138,7 +149,7 @@ LEGEND_FI = (
     "Kuva: piste = elossa, risti = kuollut kuolinpaikallaan; punainen T, "
     "sininen CT. Harmaa ympyrä = savu, oranssi = molotov tai poltto, "
     "kumpikin puhkeamisesta haihtumiseen pelin omien tapahtumien mukaan ja "
-    "puhkeamiskohdassa; tuli, jolle peli ei kirjannut syttymistä, ei ole "
+    "puhkeamiskohdassa; tuli, johon ei osunut yhtään syttymistä, ei ole "
     "kuvassa eikä rivillä; reunan väri = heittäjän puoli. Kuvan "
     "hetki: {picture} s freezetimen jälkeen tai {before} s ennen kierroksen "
     "ensimmäistä kuolemaa (kumman tahansa joukkueen), viimeisin näytepiste "
@@ -166,7 +177,10 @@ LEGEND_UNDATED_FI = (
 #: Story 5.2: the replay's words.
 REPLAY_LEGEND_FI = (
     " Toisto: kierros freezetimen lopusta kierroksen loppuun, sijainnit "
-    "{per_second} kertaa sekunnissa ja niiden välillä suora viiva. Piste "
+    "{per_second} kertaa sekunnissa ja niiden välillä suora viiva; "
+    "kerroksesta toiseen piste hyppää eikä liu'u, ja aukon yli se näkyy "
+    "lähimmässä havaitussa kohdassa. Piste näkyy viimeiseen kohtaan, jossa "
+    "pelaaja nähtiin elossa. Piste "
     "valkoisella reunalla = {team}, tummalla reunalla = vastustaja; {names} "
     "näyttää joukkueen {team} pelaajien nimet. Risti = kuollut, "
     "kuolinhetkellä ja kuolinpaikalla. Harmaa = savu ja oranssi = tuli "
@@ -178,13 +192,6 @@ REPLAY_PLAY_FI = "Toista tai pysäytä"
 REPLAY_TIME_FI = "Aika freezetimen lopusta"
 REPLAY_SPEED_FI = "Nopeus"
 REPLAY_NAMES_FI = "nimet"
-#: A track step longer than this many pixels is a jump between Nuke's two
-#: floors, not a run: the replay snaps instead of drawing the player across
-#: the picture. Measured on the short report's 59 rounds at four steps a
-#: second: no step on any map is 15-59 px long, and every one of 60 px or
-#: more is on Nuke (117).
-# ponytail: a fixed threshold; mark the floor change per step if it misfires.
-REPLAY_JUMP_PIXELS = 40
 #: The grenades' codes in the replay's JSON: the script draws by number.
 REPLAY_GRENADE_CODE: dict[str, int] = {
     "smoke": 0,
@@ -347,7 +354,9 @@ def _base_image(data: bytes) -> tuple[Image.Image, float]:
     return image.resize((PICTURE_WIDTH, round(image.height * scale))), scale
 
 
-def _projector(picture: MapPicture, scale: float):
+def _projector(
+    picture: MapPicture, scale: float
+) -> Callable[[float, float, float], tuple[float, float]]:
     """A position's pixel: on the floor its height is on. The floors cover
     every height (:class:`~pappascout.domain.report.MapPicture`), so one
     always holds it."""
@@ -357,11 +366,14 @@ def _projector(picture: MapPicture, scale: float):
         px, py = floor.fit.pixel(x, y)
         return px * scale, py * scale
 
-    def project(mark: ShortPosition) -> tuple[float, float]:
-        return pixel(mark.x, mark.y, mark.z)
+    return pixel
 
-    project.pixel = pixel  # type: ignore[attr-defined]
-    return project
+
+def _mark(
+    pixel: Callable[[float, float, float], tuple[float, float]],
+    mark: ShortPosition,
+) -> tuple[float, float]:
+    return pixel(mark.x, mark.y, mark.z)
 
 
 def _picture(
@@ -369,11 +381,11 @@ def _picture(
 ) -> str:
     """The round's picture as a ``data:`` URI."""
     image, scale = base
-    project = _projector(picture, scale)
+    pixel = _projector(picture, scale)
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     for grenade in short.grenades:
-        x, y = project(grenade)
+        x, y = _mark(pixel, grenade)
         smoke = grenade.grenade_type == "smoke"
         r = SMOKE_RADIUS if smoke else FIRE_RADIUS
         draw.ellipse(
@@ -385,7 +397,7 @@ def _picture(
     image = Image.alpha_composite(image, overlay)
     draw = ImageDraw.Draw(image)
     for player in short.alive:
-        x, y = project(player)
+        x, y = _mark(pixel, player)
         draw.ellipse(
             (x - DOT_RADIUS, y - DOT_RADIUS, x + DOT_RADIUS, y + DOT_RADIUS),
             fill=SIDE_COLOUR[player.side],
@@ -393,7 +405,7 @@ def _picture(
             width=2,
         )
     for death in short.deaths:
-        x, y = project(death)
+        x, y = _mark(pixel, death)
         r = CROSS_RADIUS
         for width, colour in ((5, (0, 0, 0)), (3, SIDE_COLOUR[death.side])):
             draw.line((x - r, y - r, x + r, y + r), fill=colour, width=width)
@@ -481,7 +493,7 @@ def _round(
     picture: MapPicture | None,
     base: tuple[Image.Image, float] | None,
     rules: ShortReportRules,
-    replay: str | None = None,
+    replay: str | None,
 ) -> list[str]:
     out = [
         "<div class='round'>",
@@ -503,18 +515,19 @@ def _round(
 
 def _replay_data(
     replay: ShortReplay,
-    project: Any,
+    pixel: Callable[[float, float, float], tuple[float, float]],
     map_index: int,
     names: list[str],
     name_of: Mapping[str, str | None],
 ) -> dict[str, Any]:
     """One round's replay in the script's form, projected to whole pixels:
     ``p`` the tracks (side, own, ``[x, y, ...]`` with ``null`` gaps, the
-    name's index in ``names`` or ``null``), ``k`` the deaths, ``g`` the
+    name's index in ``names`` or ``null``, the floor-change steps
+    :attr:`~pappascout.domain.report.ReplayTrack.jumps`), ``k`` the deaths,
+    ``g`` the
     grenades (side, :data:`REPLAY_GRENADE_CODE`, x, y, burst, expiry).
     A scouted player's name is added to ``names`` once; a player with no
     name read has none (``render`` invents no substitute)."""
-    pixel = project.pixel
 
     def px(x: float, y: float, z: float) -> list[int]:
         return [round(v) for v in pixel(x, y, z)]
@@ -533,6 +546,7 @@ def _replay_data(
                 int(track.own),
                 flat,
                 None if name is None else names.index(name),
+                track.jumps,
             ]
         )
     return {
@@ -558,7 +572,7 @@ def _replay_html(index: int) -> str:
     return (
         f"<div class='replay' data-r='{index}'><canvas></canvas>"
         f"<div class='ctl'><button class='play' aria-label='{REPLAY_PLAY_FI}'>"
-        "\u25b6</button><input type='range' min='0' step='0.05' value='0' "
+        "\u25b6</button><input type='range' min='0' step='any' value='0' "
         f"aria-label='{REPLAY_TIME_FI}'><span class='clock'>0 s</span>"
         f"<button class='speed' aria-label='{REPLAY_SPEED_FI}'>1\u00d7</button>"
         f"<label class='nm'><input type='checkbox' class='names'> "
@@ -583,28 +597,33 @@ def _script_json(value: Any) -> str:
 #: others (the lead's decision 7). The names are canvas text, never markup.
 _REPLAY_JS = """
 (()=>{const D=JSON.parse(document.getElementById('replay-data').textContent);
-const maps=D.maps.map(s=>{const i=new Image();i.src=s;return i;});
+const maps=D.maps.map(([s,w,h])=>{const i=new Image();i.src=s;return{i,w,h};});
 const dpr=window.devicePixelRatio||1,pauses=[];
 document.querySelectorAll('.replay').forEach(el=>{
-const r=D.rounds[+el.dataset.r],img=maps[r.m],cv=el.querySelector('canvas'),
+const r=D.rounds[+el.dataset.r],M=maps[r.m],img=M.i,cv=el.querySelector('canvas'),
 c=cv.getContext('2d'),play=el.querySelector('.play'),
 bar=el.querySelector('input[type=range]'),clock=el.querySelector('.clock'),
-speed=el.querySelector('.speed'),names=el.querySelector('.names');
+speed=el.querySelector('.speed'),names=el.querySelector('.names'),
+T=j=>Math.min(j*r.d,r.e);
 let t=0,on=false,last=null,rate=1;bar.max=r.e;
-cv.width=D.w*dpr;cv.height=D.h*dpr;c.setTransform(dpr,0,0,dpr,0,0);
+for(const p of r.p)p[4]=new Set(p[4]);
+cv.width=M.w*dpr;cv.height=M.h*dpr;c.setTransform(dpr,0,0,dpr,0,0);
 const ring=(x,y,rad,fill,edge,w)=>{c.beginPath();c.arc(x,y,rad,0,7);
 if(fill){c.fillStyle=fill;c.fill();}c.lineWidth=w;c.strokeStyle=edge;c.stroke();};
-const at=tr=>{const f=t/r.d,i=Math.floor(f),a=f-i,n=tr.length/2,
-A=i<n&&tr[2*i]!=null?[tr[2*i],tr[2*i+1]]:null,
-B=i+1<n&&tr[2*i+2]!=null?[tr[2*i+2],tr[2*i+3]]:null;
-if(A&&B&&Math.abs(A[0]-B[0])+Math.abs(A[1]-B[1])<D.jump)
-return[A[0]+(B[0]-A[0])*a,A[1]+(B[1]-A[1])*a];return a<.5?A:B;};
-const draw=()=>{c.drawImage(img,0,0,D.w,D.h);
+const at=(tr,J)=>{const n=tr.length/2,
+P=j=>j>=0&&j<n&&tr[2*j]!=null?[tr[2*j],tr[2*j+1]]:null;
+const i=Math.floor(t/r.d);if(i>=n)return null;let p=i,q=i+1;
+while(p>=0&&!P(p))p--;while(q<n&&!P(q))q++;
+if(p<0)return null;if(q>=n)return p==i&&t==T(i)?P(i):null;
+if(p<i||q>i+1)return t-T(p)<=T(q)-t?P(p):P(q);
+const A=P(i),B=P(q),a=(t-T(i))/(T(q)-T(i));if(J.has(q))return a<.5?A:B;
+return[A[0]+(B[0]-A[0])*a,A[1]+(B[1]-A[1])*a];};
+const draw=()=>{c.drawImage(img,0,0,M.w,M.h);
 for(const[s,k,x,y,a,b]of r.g){if(k<2){if(t>=a&&t<b)
 ring(x,y,k?D.r.fire:D.r.smoke,k?D.fire:D.smoke,D.c[s],2);}
 else if(t>=a&&t<a+D.burst){if(k==2)ring(x,y,D.r.he,null,D.he,3);
 else ring(x,y,D.r.flash,D.flash,'#fff',2);}}
-for(const[s,o,tr,n]of r.p){const p=at(tr);if(!p)continue;
+for(const[s,o,tr,n,J]of r.p){const p=at(tr,J);if(!p)continue;
 ring(p[0],p[1],D.r.dot-(o?0:1),D.c[s],o?'#fff':'#111',o?2:1.5);
 if(n!=null&&names.checked){c.font='11px system-ui,sans-serif';
 c.lineWidth=3;c.strokeStyle='#000';c.strokeText(D.n[n],p[0]+8,p[1]+4);
@@ -646,10 +665,15 @@ def _map_section(
     if base is not None and any(r.replay for r in map_report.short_rounds or []):
         buffer = io.BytesIO()
         base[0].convert("RGB").save(buffer, format="JPEG", quality=72)
+        # The canvas is sized by its own map's image: the maps' images are
+        # not one height (measured: up to 21 px apart on the archive).
         collected["maps"].append(
-            "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
+            [
+                "data:image/jpeg;base64,"
+                + base64.b64encode(buffer.getvalue()).decode(),
+                *base[0].size,
+            ]
         )
-        collected["w"], collected["h"] = base[0].size
         map_index = len(collected["maps"]) - 1
     played = {p.map_demo_id: p for p in map_report.played_maps}
     out = [
@@ -769,7 +793,8 @@ def render_short_report(report: Report, images: Mapping[str, bytes]) -> str | No
                     names=REPLAY_NAMES_FI,
                 )
             )
-            if any(r.replay for m in report.maps for r in m.short_rounds or [])
+            if rules.track_seconds is not None
+            and any(r.replay for m in report.maps for r in m.short_rounds or [])
             else ""
         )
         + "</p>",
@@ -781,8 +806,7 @@ def render_short_report(report: Report, images: Mapping[str, bytes]) -> str | No
     if collected["rounds"]:
         blob = {
             **collected,
-            "jump": REPLAY_JUMP_PIXELS,
-            "burst": BURST_SHOWN_SECONDS,
+            "burst": rules.burst_seconds,
             "c": {side: _rgb(colour) for side, colour in SIDE_COLOUR.items()},
             "smoke": _rgb(SMOKE_FILL),
             "fire": _rgb(FIRE_FILL),
