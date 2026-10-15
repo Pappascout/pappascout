@@ -3344,7 +3344,9 @@ class Demoparser2Adapter:
                         and t.grenade_type in types
                         and t.throw_tick <= tick <= t.end_tick + BURST_MATCH_TICKS  # type: ignore[operator]
                     ]
-                    near.sort(key=lambda t: -t.throw_tick)  # type: ignore[operator]
+                    # No order needed: two live trajectories never share an
+                    # id (measured: none ambiguous), and ``used`` keeps a
+                    # trajectory to one burst.
                 if not near:
                     unmatched += 1
                     continue

@@ -94,9 +94,11 @@ TICK_RATE = 64.0
 # -- The parse: tracks and bursts ----------------------------------------------------
 
 
-def _every_tick(fake):
+def _every_tick(fake, *, no_life_state: tuple[str, ...] = ()):
     """The fake's whole-demo read returns every tick of every round, with
-    the sample rows' positions -- the real read holds every tick."""
+    the sample rows' positions -- the real read holds every tick.
+    ``no_life_state``: these players' rows have a position and no life
+    state."""
     original = fake.parse_ticks
 
     def parse_ticks(props, *, ticks=None):
@@ -110,6 +112,9 @@ def _every_tick(fake):
             for tick in range(spec.freeze_tick, spec.end_tick + 1)
             for r in _sample_rows(spec, tick)
         ]
+        for r in rows:
+            if r["steamid"] in no_life_state:
+                r[dp._LIFE_STATE] = None
         columns = [*props, "tick", "steamid", "name"]
         return pd.DataFrame(
             [{n: r.get(n) for n in columns} for r in rows], columns=columns
@@ -154,9 +159,13 @@ def test_a_pawnless_player_has_no_track_rows_and_the_dead_are_kept_dead(
     rounds = long_match(played=1, duration=100)
     rounds[0].sample_pawnless = (A_PLAYERS[1],)
     rounds[0].a_dead_at_sample = 1  # A_PLAYERS[0] is dead
-    tables, _ = _parse(_every_tick(build(rounds)), tmp_path)
+    fake = _every_tick(build(rounds), no_life_state=(A_PLAYERS[3],))
+    tables, _ = _parse(fake, tmp_path)
     tracks = tables.tracks
     assert tracks.filter(pl.col("player_id") == A_PLAYERS[1]).is_empty()
+    # A position with no life state is a pawn half read, not a row: neither
+    # alive nor dead can be claimed for it.
+    assert tracks.filter(pl.col("player_id") == A_PLAYERS[3]).is_empty()
     dead = tracks.filter(pl.col("player_id") == A_PLAYERS[0])
     assert not dead.is_empty() and not dead["is_alive"].any()
     assert tracks.filter(pl.col("player_id") == A_PLAYERS[2])["is_alive"].all()
@@ -170,6 +179,18 @@ def test_the_stage_numbers_the_tracks_and_drops_the_warmup(
     tracks = pl.read_parquet(archive.parsed_table(MAP_DEMO_ID, "tracks"))
     assert sorted(tracks["round_no"].unique().to_list()) == [1, 2, 3]
     assert set(tracks["map_demo_id"]) == {MAP_DEMO_ID}
+
+
+def test_the_track_step_is_in_the_parse_hash(
+    parse_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step is the domain's constant, not a setting: a change must still
+    reparse the archive, so the stage hashes it."""
+    from pappascout.stages import parse as parse_stage
+
+    before = parse_stage._params_hash(parse_settings)
+    monkeypatch.setattr(parse_stage, "TRACK_STEP_SECONDS", 0.5)
+    assert parse_stage._params_hash(parse_settings) != before
 
 
 def _thrown(tables, gtype: str) -> list[dict[str, Any]]:
@@ -232,17 +253,20 @@ def test_a_fire_matches_its_trajectory_by_time_and_place(tmp_path: Path) -> None
     f = rounds[0].freeze_tick
     rounds[0].grenades = [
         (20, A_PLAYERS[0], "CMolotovProjectile", 500, 30),  # ends at f+529, x 1160
-        (21, A_PLAYERS[0], "CMolotovProjectile", 900, 30),  # no burn at all
+        (21, A_PLAYERS[0], "CMolotovProjectile", 900, 30),  # ends at f+929, x 1160
     ]
     fake = build(rounds)
     fake.events["inferno_startburn"] = [
         {"tick": f + 530, "entityid": 555, "x": 1165.0, "y": 2.0, "z": -60.0},
-        {"tick": f + 530, "entityid": 556, "x": 5000.0, "y": 0.0, "z": 0.0},
-        {"tick": f + 535, "entityid": 557, "x": 1160.0, "y": 0.0, "z": 0.0},
+        # The second fire's end, each failing exactly one of the two tests:
+        # on time but 3840 units away, and in place but 7 ticks late.
+        {"tick": f + 930, "entityid": 556, "x": 5000.0, "y": 0.0, "z": 0.0},
+        {"tick": f + 936, "entityid": 557, "x": 1160.0, "y": 0.0, "z": 0.0},
     ]
     fake.events["inferno_expire"] = [{"tick": f + 882, "entityid": 555, "x": 0.0, "y": 0.0, "z": 0.0}]
     tables, adapter = _parse(fake, tmp_path)
     landed, unburned = _thrown(tables, "molotov")
+    # The second fire gets neither burn.
     (b,) = tables.bursts.to_dicts()
     assert b["grenade_no"] == landed["grenade_no"]
     assert (b["burst_t_s"], b["end_t_s"], b["x"], b["z"]) == (
@@ -523,6 +547,16 @@ def test_the_legend_states_the_replays_rules(tmp_path: Path) -> None:
     )
     assert "toisen käynnistäminen pysäyttää edellisen" in page
     assert "kertaa sekunnissa" not in _legend(RULES, undated=False)
+
+
+def test_the_replay_legend_reads_its_rate_from_the_report(tmp_path: Path) -> None:
+    _, report = _built(tmp_path, None)
+    data = report.model_dump(mode="json")
+    data["short_report"]["track_seconds"] = 0.5
+    page = render_short_report(
+        Report.model_validate(data), {report.maps[0].picture.image: _png()}
+    )
+    assert page is not None and "sijainnit 2 kertaa sekunnissa" in page
 
 
 def test_the_names_toggle_is_off_by_default(tmp_path: Path) -> None:
