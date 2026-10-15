@@ -561,8 +561,8 @@ __all__ = [
 #: game's own **burst** and its position the burst's (``parse``'s ``BURSTS``
 #: table), where 22.0.0 drew a smoke from its throw and a fire for a nominal
 #: 7 s from its trajectory's end, and left out every fire that burst at its
-#: fuse. That rule was measured false (2026-10-15): such fires burn as long
-#: as landed ones, a median 5.5 s.
+#: fuse. That rule was measured false (2026-10-15): 269 of the archive's 297
+#: such fires burned, as long as landed ones (a median 5.5 s).
 REPORT_SCHEMA_VERSION = "23.0.0"
 
 #: What the newest version changed, in one sentence, for the message a stage

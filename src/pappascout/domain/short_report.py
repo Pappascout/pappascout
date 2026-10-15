@@ -52,9 +52,11 @@ What the picture draws (his answers of 2026-10-14):
   after a smoke's throw. Story 5.1 therefore drew a smoke from its throw
   and a fire for a nominal 7 s, and dropped every fire whose trajectory
   ended at its 2.000 s fuse as one that burst in the air and never burned.
-  **That rule was measured false** (2026-10-15, two demos): every such fire
-  has its ``inferno_startburn`` and burns as long as a landed one (a median
-  5.5 s), 40-80 units below the trajectory's end where it fell. A fire with
+  **That rule was measured false** (2026-10-15, after the re-parse): 269 of
+  the archive's 297 fires at the fuse have their ``inferno_startburn`` and
+  burn as long as a landed one (a median 5.5 s), 40-80 units below the
+  trajectory's end where it fell -- as 1 137 of its 1 162 landed fires do.
+  Whether a fire burned is the game's event, not its timing: a fire with
   **no** recorded burn is in neither the picture nor the line.
 
 The replay (Story 5.2)
