@@ -3353,7 +3353,10 @@ class Demoparser2Adapter:
                         t
                         for t in candidates
                         if t.grenade_no not in used
-                        and abs(tick - t.end_tick) <= BURST_MATCH_TICKS  # type: ignore[operator]
+                        and abs(
+                            tick - t.end_tick  # type: ignore[operator]
+                        )
+                        <= BURST_MATCH_TICKS
                         and t.end_x is not None
                         and t.end_y is not None
                         and (
@@ -3365,7 +3368,8 @@ class Demoparser2Adapter:
                     near.sort(
                         key=lambda t: (
                             abs(tick - t.end_tick),  # type: ignore[operator]
-                            (row["x"] - t.end_x) ** 2 + (row["y"] - t.end_y) ** 2,  # type: ignore[operator]
+                            (row["x"] - t.end_x) ** 2  # type: ignore[operator]
+                            + (row["y"] - t.end_y) ** 2,  # type: ignore[operator]
                         )
                     )
                 else:
@@ -3374,7 +3378,9 @@ class Demoparser2Adapter:
                         for t in by_entity.get(row["entityid"], [])
                         if t.grenade_no not in used
                         and t.grenade_type in types
-                        and t.throw_tick <= tick <= t.end_tick + BURST_MATCH_TICKS  # type: ignore[operator]
+                        and t.throw_tick
+                        <= tick
+                        <= t.end_tick + BURST_MATCH_TICKS  # type: ignore[operator]
                     ]
                     # No order needed: two live trajectories never share an
                     # id (measured: none ambiguous), and ``used`` keeps a
