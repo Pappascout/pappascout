@@ -569,7 +569,14 @@ __all__ = [
 #: fuse. That rule was measured false (2026-10-15, the archive's 16
 #: distinct demos): 244 of 270 such fires have a burn matched, as 1 060 of
 #: 1 082 landed ones do, and they burn as long (a median 5.5 s).
-REPORT_SCHEMA_VERSION = "23.0.0"
+#:
+#: **24.0.0 (Story 4.32): the area level's route patterns.**
+#: :attr:`RoundTypeReport.area_route_patterns` is new and **required**, for
+#: 17.0.0's reason: an empty list is an observation (*no path recurred at the
+#: area level*), so a default would read every older file as a block where
+#: nothing recurred, an observation nobody made. A 23.0.0 file is refused as
+#: missing the field.
+REPORT_SCHEMA_VERSION = "24.0.0"
 
 #: What the newest version changed, in one sentence, for the message a stage
 #: refuses an old ``report.json`` with.
@@ -596,10 +603,10 @@ REPORT_SCHEMA_VERSION = "23.0.0"
 #: English, like every other line the CLI prints (AD-11). It never reaches
 #: the report.
 REPORT_SCHEMA_CHANGE = (
-    "Version 23.0.0 carries each short-report round's replay: both teams' "
-    "positions four times a second to the round's end, every death, and the "
-    "grenades' bursts by the game's own events; the picture's smokes and "
-    "fires now use those bursts too."
+    "Version 24.0.0 carries the route patterns read at the area level beside "
+    "the fine places, where a part of a split of an area that is not coarse "
+    "reads as the area's own callout when no other area of the map writes its "
+    "callout; an older report has none, and this version refuses it."
 )
 
 
@@ -2530,6 +2537,19 @@ class RoundTypeReport(_Node):
     #: :data:`ROUTE_PATTERN_ROUND_TYPES` (Stories 4.14, 4.19, 4.22).
     #: Required, for :data:`REPORT_SCHEMA_VERSION`'s 17.0.0 reason.
     route_patterns: list[RoutePattern]
+    #: The block's recurring routes **at the area level** (Story 4.32): the
+    #: same positions recompressed on the area table
+    #: (:func:`~pappascout.domain.aggregate.area_level`), where a part of a
+    #: split of an area that is not coarse dissolves into the area's own
+    #: callout when no other area of the map writes its callout, so a
+    #: recurring hold the fine places break into several names is found
+    #: again. Not the fine paths renamed: a dissolved part's positions read
+    #: as their area and merge with it into one step.
+    #: Built by the same engine, on the same types, every recurrence of two
+    #: rounds or more; which of them prints beside the fine lines is
+    #: ``render``'s selection.
+    #: Required, for :data:`REPORT_SCHEMA_VERSION`'s 24.0.0 reason.
+    area_route_patterns: list[RoutePattern]
 
     @model_validator(mode="after")
     def _check_sample_points(self) -> RoundTypeReport:
@@ -2808,27 +2828,35 @@ class RoundTypeReport(_Node):
         Raises:
             ~pappascout.errors.AggregateError: If either fails.
         """
-        if not self.route_patterns:
-            return self
-        if self.round_type not in ROUTE_PATTERN_ROUND_TYPES:
-            raise AggregateError(
-                f"Round type {self.round_type} carries "
-                f"{len(self.route_patterns)} route patterns, but only "
-                f"{', '.join(ROUTE_PATTERN_ROUND_TYPES)} report them."
-            )
-        for pattern in self.route_patterns:
-            if (
-                pattern.n > self.sample.rounds
-                or pattern.matches > self.sample.matches
-            ):
+        # The area level's patterns (Story 4.32) are the same positions over
+        # the same rounds, so they answer to the same two rules; the message
+        # names the list that broke them.
+        for field, patterns in (
+            ("route_patterns", self.route_patterns),
+            ("area_route_patterns", self.area_route_patterns),
+        ):
+            if not patterns:
+                continue
+            if self.round_type not in ROUTE_PATTERN_ROUND_TYPES:
                 raise AggregateError(
-                    f"A route pattern of round type {self.round_type} was "
-                    f"taken in {pattern.n} rounds of {pattern.matches} "
-                    f"matches, but the block holds {self.sample.rounds} "
-                    f"rounds of {self.sample.matches} matches.\n"
-                    "A pattern's rounds are the block's own, so its share "
-                    "cannot exceed the whole."
+                    f"Round type {self.round_type} carries "
+                    f"{len(patterns)} route patterns in {field}, but only "
+                    f"{', '.join(ROUTE_PATTERN_ROUND_TYPES)} report them."
                 )
+            for pattern in patterns:
+                if (
+                    pattern.n > self.sample.rounds
+                    or pattern.matches > self.sample.matches
+                ):
+                    raise AggregateError(
+                        f"A route pattern in {field} of round type "
+                        f"{self.round_type} was taken in {pattern.n} rounds of "
+                        f"{pattern.matches} matches, but the block holds "
+                        f"{self.sample.rounds} rounds of "
+                        f"{self.sample.matches} matches.\n"
+                        "A pattern's rounds are the block's own, so its share "
+                        "cannot exceed the whole."
+                    )
         return self
 
 

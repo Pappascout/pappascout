@@ -135,6 +135,9 @@
 {% for line in round_type.patterns %}
 {{ bullet(line) }}
 {% endfor %}
+{% for line in round_type.area_patterns %}
+{{ bullet(line) }}
+{% endfor %}
 {% for route in round_type.routes %}
 - **{{ route.heading }}** ({{ route.round_text }})
 {% if route.note %}

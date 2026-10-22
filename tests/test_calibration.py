@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from contextlib import contextmanager
@@ -69,7 +70,12 @@ from conftest import REAL_SETTINGS, require_parsed
 from pappascout.adapters.demo_parser import _armed_count
 from pappascout.archive.paths import ArchivePaths
 from pappascout.render import render_report
-from pappascout.render.view import ROUTE_COARSE_MARK, build_view
+from pappascout.render.view import (
+    ROUTE_COARSE_MARK,
+    ROUTE_PATTERN_AREA_LABEL,
+    ROUTE_PATTERN_LABEL,
+    build_view,
+)
 from pappascout.constants import KNOWN_INVENTORY_ITEMS, SITE_AREAS, seconds_label
 from pappascout.domain.report import ROUTE_PATTERN_ROUND_TYPES, ROUTE_ROUND_TYPE
 from pappascout.domain.economy import (
@@ -3753,33 +3759,44 @@ def _pattern_blocks_from(root: Path) -> dict[str, dict[str, list]]:
                         (map_report.map_name, side.side, entry.round_type)
                     ]
                     found[key] = {
-                        "lines": [
-                            f"{line.label}: {claim.text} ({claim.sample_text})"
-                            for line in type_view.patterns
-                            for claim in line.claims
-                        ],
-                        "patterns": [
-                            {
-                                "path": [
-                                    [
-                                        p.area,
-                                        p.flag,
-                                        p.alternates_with,
-                                        p.alternates_flag,
-                                    ]
-                                    for p in pattern.path
-                                ],
-                                "stayed": pattern.stayed,
-                                "newest": pattern.newest,
-                                "rounds": [
-                                    [place[r.map_demo_id], r.round_no, r.players]
-                                    for r in pattern.rounds
-                                ],
-                            }
-                            for pattern in entry.route_patterns
-                        ],
+                        "lines": _printed(type_view.patterns),
+                        "patterns": _recorded(entry.route_patterns, place),
+                        # Story 4.32: the area level beside them, so the two
+                        # halves above stay as they were.
+                        "area_lines": _printed(type_view.area_patterns),
+                        "area_patterns": _recorded(
+                            entry.area_route_patterns, place
+                        ),
                     }
     return found
+
+
+def _printed(lines) -> list[str]:
+    """A block's pattern rows as the report prints them."""
+    return [
+        f"{line.label}: {claim.text} ({claim.sample_text})"
+        for line in lines
+        for claim in line.claims
+    ]
+
+
+def _recorded(patterns, place: dict[str, int]) -> list[dict]:
+    """A block's patterns as ``report.json`` holds them, a demo by its place."""
+    return [
+        {
+            "path": [
+                [p.area, p.flag, p.alternates_with, p.alternates_flag]
+                for p in pattern.path
+            ],
+            "stayed": pattern.stayed,
+            "newest": pattern.newest,
+            "rounds": [
+                [place[r.map_demo_id], r.round_no, r.players]
+                for r in pattern.rounds
+            ],
+        }
+        for pattern in patterns
+    ]
 
 
 @pytest.mark.archive
@@ -3811,6 +3828,110 @@ def test_his_nuke_lobby_habit_line_prints_lobby_whole_and_unmarked() -> None:
         "2 kertaa: force 1, eco 1 (2/8 säästökierroksesta, 2/4 ottelussa; "
         "eco k14 2026-09-20, force k19 2026-09-13)"
     ]
+
+
+#: The commit before Story 4.24 split the sites: what the report printed
+#: before the fine places broke the recurring holds up (Story 4.32).
+BEFORE_THE_SPLITS = "febadbc"
+
+#: Story 4.32's lines that do not come back, each with its reason -- the
+#: one part of the comparison a derivation cannot give. Measured, not
+#: copied: see the file's own note.
+AREA_LEVEL_RETURNS = json.loads(
+    (Path(__file__).parent / "data" / "area_level_returns.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+def _pinned_before_the_splits() -> dict[str, dict]:
+    """The route-pattern pin at :data:`BEFORE_THE_SPLITS`, read from git, or
+    a skip naming why it cannot be: a shallow clone does not hold the
+    commit, and a machine without git cannot ask. **A full clone without it
+    fails** (review round 2, D2): there the commit is gone, not unfetched,
+    and a skip would hide that the test no longer measures anything."""
+    try:
+        result = subprocess.run(
+            ["git", "show", f"{BEFORE_THE_SPLITS}:tests/data/route_patterns.json"],
+            cwd=Path(__file__).parent.parent,
+            capture_output=True,
+        )
+    except FileNotFoundError:
+        pytest.skip(
+            "git is not on this machine, so the pin before the splits cannot "
+            "be read."
+        )
+    if result.returncode != 0:
+        shallow = subprocess.run(
+            ["git", "rev-parse", "--is-shallow-repository"],
+            cwd=Path(__file__).parent.parent,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        why = result.stderr.decode("utf-8", "replace").strip()
+        if shallow == "true":
+            pytest.skip(
+                f"a shallow clone holds no {BEFORE_THE_SPLITS}, so the pin "
+                f"before the splits cannot be read: {why}"
+            )
+        pytest.fail(
+            f"a full clone holds no {BEFORE_THE_SPLITS}, so the pin before "
+            f"the splits cannot be read: {why}"
+        )
+    return json.loads(result.stdout)["blocks"]
+
+
+def _as_area_line(line: str) -> str:
+    """A fine line as the area level prints it: only the label differs."""
+    head = f"{ROUTE_PATTERN_LABEL}: "
+    assert line.startswith(head), line
+    return f"{ROUTE_PATTERN_AREA_LABEL}: {line[len(head):]}"
+
+
+def test_the_lines_the_splits_broke_come_back_at_the_area_level() -> None:
+    """Story 4.32's intent, derived and not hand-kept (review round 1,
+    decision 14): every line the report printed before the splits that
+    today's fine lines do not print is printed again at the area level,
+    word for word but the label -- or is listed with its reason in
+    ``area_level_returns.json``. An entry there that is not a lost line of
+    its own block fails, so the list cannot hold a line that came back or
+    was never lost. The counts are the measured ones (2026-10-22, under
+    the table's rule). What ties today's pin to the archive is the
+    whole-table test above."""
+    before = _pinned_before_the_splits()
+    listed = [
+        (key, entry["line"], entry["reason"])
+        for key, entries in AREA_LEVEL_RETURNS["does_not_return"].items()
+        for entry in entries
+    ]
+    gone = {(key, line): reason for key, line, reason in listed}
+    assert len(gone) == len(listed), "a line is listed twice"
+    lost = {
+        (key, line)
+        for key, block in before.items()
+        for line in block["lines"]
+        if line not in ROUTE_PATTERNS[key]["lines"]
+    }
+    returned = {
+        (key, line)
+        for key, line in lost
+        if _as_area_line(line) in ROUTE_PATTERNS[key]["area_lines"]
+    }
+    assert lost - returned == set(gone), "a lost line neither returns nor has a reason"
+    assert all(reason.strip() for reason in gone.values())
+    assert (len(lost), len(returned), len(gone)) == (23, 8, 15)
+
+
+def test_an_area_line_never_repeats_a_fine_line_of_its_block() -> None:
+    """The lead's rule of 2026-10-15 on the recorded blocks: an area line is
+    printed only where it says something the block's fine lines do not, so
+    no area line, read without its label, is one of them."""
+    head = f"{ROUTE_PATTERN_AREA_LABEL}: "
+    for key, block in ROUTE_PATTERNS.items():
+        fine = {line[len(ROUTE_PATTERN_LABEL) + 2 :] for line in block["lines"]}
+        for line in block["area_lines"]:
+            assert line.startswith(head), (key, line)
+            assert line[len(head) :] not in fine, (key, line)
 
 
 def test_the_recorded_patterns_show_the_nuke_force_lobby_route() -> None:

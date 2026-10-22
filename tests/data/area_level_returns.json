@@ -1,0 +1,80 @@
+{
+  "does_not_return": {
+    "1e1965abbc06133b/de_dust2/CT/eco": [
+      {
+        "line": "Reitti: long a, jopa 3 pelaajaa (5/8 kierroksesta, 3/3 ottelussa, uusin mukana)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Every part of Dust2's LongA is UnderA's too, and BDoors' and MidDoors' parts are written elsewhere (b slope on both, window is Hole's), so none of them dissolves and the area level reads these blocks as the fine level."
+      },
+      {
+        "line": "Reitti: mid doors, 2 pelaajaa (4/8 kierroksesta, 2/3 ottelussa, ei uusimmassa)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Every part of Dust2's LongA is UnderA's too, and BDoors' and MidDoors' parts are written elsewhere (b slope on both, window is Hole's), so none of them dissolves and the area level reads these blocks as the fine level."
+      }
+    ],
+    "1e1965abbc06133b/de_dust2/CT/full": [
+      {
+        "line": "Reitti: long a, jopa 3 pelaajaa (14/23 kierroksesta, 3/3 ottelussa, uusin mukana)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Every part of Dust2's LongA is UnderA's too, and BDoors' and MidDoors' parts are written elsewhere (b slope on both, window is Hole's), so none of them dissolves and the area level reads these blocks as the fine level."
+      },
+      {
+        "line": "Reitti: mid doors, 2 pelaajaa (7/23 kierroksesta, 3/3 ottelussa, uusin mukana)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Every part of Dust2's LongA is UnderA's too, and BDoors' and MidDoors' parts are written elsewhere (b slope on both, window is Hole's), so none of them dissolves and the area level reads these blocks as the fine level."
+      },
+      {
+        "line": "Reitti: b doors -> b site, 1 pelaaja jää (5/23 kierroksesta, 3/3 ottelussa, uusin mukana)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Every part of Dust2's LongA is UnderA's too, and BDoors' and MidDoors' parts are written elsewhere (b slope on both, window is Hole's), so none of them dissolves and the area level reads these blocks as the fine level."
+      },
+      {
+        "line": "Reitti: b doors, 2 pelaajaa (4/23 kierroksesta, 2/3 ottelussa, ei uusimmassa)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Every part of Dust2's LongA is UnderA's too, and BDoors' and MidDoors' parts are written elsewhere (b slope on both, window is Hole's), so none of them dissolves and the area level reads these blocks as the fine level."
+      }
+    ],
+    "1e1965abbc06133b/de_inferno/CT/eco": [
+      {
+        "line": "Reitti: b site, jopa 3 pelaajaa jää (2/2 kierroksesta)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Inferno's BombsiteA and BombsiteB read Banana's shared table, so every part of theirs is written by another area and none dissolves; the site holds stay in his places."
+      }
+    ],
+    "1e1965abbc06133b/de_inferno/CT/full": [
+      {
+        "line": "Reitti: b site, jopa 3 pelaajaa (7/9 kierroksesta)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Inferno's BombsiteA and BombsiteB read Banana's shared table, so every part of theirs is written by another area and none dissolves; the site holds stay in his places."
+      },
+      {
+        "line": "Reitti: b site, jopa 2 pelaajaa jää (4/9 kierroksesta)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Inferno's BombsiteA and BombsiteB read Banana's shared table, so every part of theirs is written by another area and none dissolves; the site holds stay in his places."
+      },
+      {
+        "line": "Reitti: b site -> yläbanaani ⇄ b site, jopa 2 pelaajaa jää (3/9 kierroksesta)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Inferno's BombsiteA and BombsiteB read Banana's shared table, so every part of theirs is written by another area and none dissolves; the site holds stay in his places."
+      }
+    ],
+    "1e1965abbc06133b/de_nuke/T/full": [
+      {
+        "line": "Reitti: kontakti -> t red -> secret, jopa 3 pelaajaa jää (4/29 kierroksesta, 2/4 ottelussa, uusin mukana)",
+        "reason": "Not a split but a rename: Story 4.25 renamed the game area Tunnels from 'secret' to 'tunnels' (his word), with 'secret' a part inside it. Two of the four rounds now read 'kontakti -> t red -> secret -> tunnels' and two 'kontakti -> t red -> secret', each 2 rounds, under the block's threshold, at both levels."
+      }
+    ],
+    "9ac92660986558d3/de_ancient/CT/full": [
+      {
+        "line": "Reitti: mid talo, jopa 3 pelaajaa (6/7 kierroksesta)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Ancient's CTSpawn reads BombsiteA's shared table, so his ct there keeps its name (and is not stripped as the spawn, Story 4.27): in round 5 the third player went alley -> ct spawn -> ct -> mid talo, so his route starts at ct, not at mid talo. At febadbc CTSpawn was not split and the whole area was stripped."
+      }
+    ],
+    "9ac92660986558d3/de_inferno/CT/full": [
+      {
+        "line": "Reitti: b site, jopa 2 pelaajaa jää (5/9 kierroksesta)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Inferno's BombsiteA and BombsiteB read Banana's shared table, so every part of theirs is written by another area and none dissolves; the site holds stay in his places."
+      },
+      {
+        "line": "Reitti: b site, 2 pelaajaa (4/9 kierroksesta)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Inferno's BombsiteA and BombsiteB read Banana's shared table, so every part of theirs is written by another area and none dissolves; the site holds stay in his places."
+      },
+      {
+        "line": "Reitti: a site, 1 pelaaja jää (3/9 kierroksesta)",
+        "reason": "Another area of the map writes this place's callout too, so the area level keeps its name (the table's rule; the product owner's answer of 2026-10-22). Inferno's BombsiteA and BombsiteB read Banana's shared table, so every part of theirs is written by another area and none dissolves; the site holds stay in his places."
+      }
+    ]
+  },
+  "measured": "2026-10-22",
+  "note": "Story 4.32: the route-pattern lines the report printed at febadbc (the commit before Story 4.24 split the sites) that neither main's fine lines nor the area level print, each with its reason. Every other line lost since febadbc is printed again at the area level; tests/test_calibration.py derives the lost lines from git and checks both halves, so this file holds only what a derivation cannot: the reasons. Re-measured under the table's rule (2026-10-22) by running febadbc:tests/data/route_patterns.json against this repository's pin; re-measure, do not hand-edit."
+}

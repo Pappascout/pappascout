@@ -2395,6 +2395,86 @@ def _spawn_labels(
     )
 
 
+def area_level(callouts: MapCallouts | None) -> MapCallouts | None:
+    """A map's callout table read **at the area level** (Story 4.32).
+
+    **The rule is the table's, and only the table's**: a part of a split of
+    an area that is **not coarse** is *dissolved* -- a position the split
+    places under it reads as the area's own callout -- when **no other area
+    of the map writes its callout**, as its callout or as a part of its
+    split. A part another area also writes keeps its name. Under the
+    dissolved parts a recurring hold the fine places break up is found
+    again (``alueittain-suunnitelma-2026-10-15.md``); the product owner's
+    answer of 2026-10-22 chose this over reading every such split whole
+    (the revised decision 8 of ``spec-4-32-area-level-patterns.md``; the
+    edge hunter's rule).
+
+    **No geography is claimed.** A place of his built on one split only
+    dissolves too, wherever its spots lie: twelve dissolved parts hold
+    positions of several game areas (measured 2026-10-22, decision 17 --
+    Anubis's *ct*, *kamera*, *headshot* and *dark tolppa*, Nuke's
+    *hutladder*, *b rafters*, *back vents*, *tuplaovet* and *controllin
+    portaat*, Inferno's *minipit*, Ancient's *long toka kulma*). A split
+    renames only its own area's positions, so those other areas' positions
+    already print their own callouts at the fine level, and the area level
+    adds no second name the fine level does not have.
+
+    **What stays as fine as written:** a **coarse** area's whole split (its
+    own callout is several of his places at once, *outside (karkea)*); a
+    **borrowed table** (``parts_from``) and its lender, every part written
+    by both -- Inferno's sites with Banana, Ancient's ``BombsiteA`` with
+    ``CTSpawn``, which keeps Story 4.27's spawn exemption at both levels on
+    the shipped table; and a part **another split also lists** -- Dust2's
+    *goose*, *a auto* and *gandalf* (``UnderA``'s too), *raksatelineet*
+    (``MidDoors``'s too).
+
+    **This is not the fine paths renamed**: the same positions are
+    recompressed on this table, so a dissolved part's positions read as
+    their area and the steps between them and the area merge. A dissolved
+    spot's junction is the area's (:attr:`~pappascout.domain.models
+    .CalloutEntry.kept`); on the shipped table no dissolved part's junction
+    differs from its area's (measured 2026-10-22, and guarded). The split's
+    geometry is untouched -- a dissolved part still claims its spot, in
+    table order (:attr:`~pappascout.domain.models.CellSplit._dissolved`) --
+    and so are the marks: every part stays in the table
+    :func:`_uncertain_callouts` reads. The route engine is unchanged; this
+    is the table handed to it.
+
+    Returns:
+        ``callouts`` itself when nothing dissolves, so a caller can reuse
+        the fine patterns instead of building the same ones again; else a
+        new table whose dissolving entries are copies.
+    """
+    if callouts is None:
+        return None
+    wider: MapCallouts = {}
+    for area, entry in callouts.items():
+        dissolved: frozenset[str] = frozenset()
+        if entry.split is not None and not entry.coarse:
+            # An area's callout is never its own part (CalloutEntry refuses
+            # it), so only its own parts need leaving out.
+            elsewhere = {
+                place.callout
+                for key, place in named_places(callouts)
+                if key != f"{area} split"
+            }
+            dissolved = frozenset(
+                part.callout
+                for part in entry.split.parts
+                if part.callout not in elsewhere
+            )
+        if not dissolved:
+            wider[area] = entry
+            continue
+        assert not entry.coarse, area  # a coarse split dissolves nothing
+        split = entry.split.model_copy()
+        split._dissolved = dissolved
+        wider[area] = entry.model_copy(update={"split": split})
+    if all(wider[area] is entry for area, entry in callouts.items()):
+        return callouts
+    return wider
+
+
 def route_patterns_for(
     rows: Sequence[Mapping[str, Any]],
     ticks: Sequence[Mapping[str, Any]],
@@ -4231,6 +4311,7 @@ def _round_types_for(
     says.
     """
     reports: list[RoundTypeReport] = []
+    area_callouts = area_level(callouts)
     for round_type in ROUND_TYPES:
         type_rows = [r for r in rows if str(r["round_type"]) == round_type]
         if not type_rows:
@@ -4251,6 +4332,25 @@ def _round_types_for(
                 )
             keys.append(key)
         sample = sample_for(type_rows, buckets)
+        # Only the save types, the pistol and the default have patterns
+        # (Stories 4.14, 4.19 and 4.22), at both levels; the area level's
+        # (Story 4.32) are the same engine on its table, or the fine
+        # patterns themselves where the map dissolves nothing.
+        patterns: list[RoutePattern] = []
+        area_patterns: list[RoutePattern] = []
+        if round_type in ROUTE_PATTERN_ROUND_TYPES:
+            patterns = route_patterns_for(
+                type_rows, ticks, deaths, lineup_keys, demo_order, newest,
+                callouts,
+            )
+            area_patterns = (
+                patterns
+                if area_callouts is callouts
+                else route_patterns_for(
+                    type_rows, ticks, deaths, lineup_keys, demo_order,
+                    newest, area_callouts,
+                )
+            )
         reports.append(
             RoundTypeReport(
                 round_type=round_type,
@@ -4288,19 +4388,8 @@ def _round_types_for(
                     if round_type == ROUTE_ROUND_TYPE
                     else []
                 ),
-                route_patterns=(
-                    route_patterns_for(
-                        type_rows,
-                        ticks,
-                        deaths,
-                        lineup_keys,
-                        demo_order,
-                        newest,
-                        callouts,
-                    )
-                    if round_type in ROUTE_PATTERN_ROUND_TYPES
-                    else []
-                ),
+                route_patterns=patterns,
+                area_route_patterns=area_patterns,
             )
         )
     return reports

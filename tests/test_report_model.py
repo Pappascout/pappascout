@@ -472,6 +472,7 @@ def _report_with_breakdowns(league: Sample, roster: RosterSample) -> Report:
                                 ),
                                 routes=_pistol_routes(league.rounds),
                                 route_patterns=[],
+                                area_route_patterns=[],
                             )
                         ],
                     )
@@ -774,6 +775,7 @@ def _round_type_with_positions(positions: list[Position]) -> RoundTypeReport:
         record=RoundRecord(wins=0, losses=2, unknown=0),
         routes=_pistol_routes(2),
         route_patterns=[],
+        area_route_patterns=[],
     )
 
 
@@ -946,6 +948,7 @@ def _round_type_with_first_contact(areas: list[FirstContactArea]):
         record=RoundRecord(wins=0, losses=2, unknown=0),
         routes=_pistol_routes(2),
         route_patterns=[],
+        area_route_patterns=[],
     )
 
 
@@ -1035,6 +1038,7 @@ def full_report() -> Report:
         record=RoundRecord(wins=1, losses=0, unknown=0),
         routes=_pistol_routes(1),
         route_patterns=[],
+        area_route_patterns=[],
     )
     return Report(
         generated_at=datetime(2026, 8, 30, 12, 0, tzinfo=UTC),
@@ -1131,6 +1135,7 @@ def _report_with_anomalies(anomalies: list[Anomaly]) -> Report:
                                 ),
                                 routes=[],
                                 route_patterns=[],
+                                area_route_patterns=[],
                             )
                         ],
                     )
@@ -1201,6 +1206,7 @@ def side_with(rounds: int) -> SideReport:
                 record=RoundRecord(wins=0, losses=rounds, unknown=0),
                 routes=_pistol_routes(rounds),
                 route_patterns=[],
+                area_route_patterns=[],
             )
         ],
     )
@@ -1227,6 +1233,7 @@ def test_a_side_must_be_the_sum_of_its_round_types() -> None:
                     record=RoundRecord(wins=0, losses=2, unknown=0),
                     routes=_pistol_routes(2),
                     route_patterns=[],
+                    area_route_patterns=[],
                 )
             ],
         )
@@ -1284,6 +1291,7 @@ def test_a_round_moving_between_buckets_is_caught() -> None:
                     record=RoundRecord(wins=0, losses=3, unknown=0),
                     routes=_pistol_routes(3),
                     route_patterns=[],
+                    area_route_patterns=[],
                 )
             ],
         )
@@ -1356,6 +1364,7 @@ def _map_with_bucketed_demo(
                         ),
                         routes=_pistol_routes(rounds),
                         route_patterns=[],
+                        area_route_patterns=[],
                     )
                 ],
             )
@@ -1636,6 +1645,7 @@ def test_the_round_type_report_requires_its_death_block() -> None:
             record=RoundRecord(wins=0, losses=1, unknown=0),
             routes=_pistol_routes(1),
             route_patterns=[],
+            area_route_patterns=[],
         )
 
 
@@ -1660,6 +1670,7 @@ def test_the_round_type_report_requires_its_armored_block() -> None:
             record=RoundRecord(wins=0, losses=1, unknown=0),
             routes=_pistol_routes(1),
             route_patterns=[],
+            area_route_patterns=[],
         )
 
 
@@ -1752,8 +1763,9 @@ MEANING_ONLY: dict[str, str] = _SCHEMA_CHANGES_FILE["meaning_only"]
 
 def _with_a_short_round(report: Report) -> Report:
     """``report`` with a short report of one round carrying a replay, so
-    23.0.0's paths -- under ``maps[].short_rounds[]`` and ``short_report``
-    -- are reachable."""
+    the current version's paths are reachable wherever they lie: 23.0.0's
+    were under ``maps[].short_rounds[]`` and ``short_report``, which
+    ``full_report`` alone does not reach."""
     from test_short_report import RULES, short
 
     from pappascout.domain.report import ShortReplay
@@ -2035,6 +2047,7 @@ def _round_type_with(entry: DeathReport, rounds: int) -> RoundTypeReport:
         record=RoundRecord(wins=0, losses=rounds, unknown=0),
         routes=_pistol_routes(rounds),
         route_patterns=[],
+        area_route_patterns=[],
     )
 
 
@@ -2099,6 +2112,7 @@ def _round_type_with_record(record: RoundRecord, rounds: int) -> RoundTypeReport
         record=record,
         routes=_pistol_routes(rounds),
         route_patterns=[],
+        area_route_patterns=[],
     )
 
 
@@ -2125,6 +2139,7 @@ def test_the_round_type_report_requires_its_record() -> None:
             deaths=DeathReport(m=0, rounds_missing=1),
             routes=_pistol_routes(1),
             route_patterns=[],
+            area_route_patterns=[],
         )
 
 
@@ -2956,6 +2971,7 @@ def _match_round_type(
         record=RoundRecord(wins=0, losses=rounds, unknown=0),
         routes=_pistol_routes(rounds),
         route_patterns=[],
+        area_route_patterns=[],
     )
 
 
@@ -3617,6 +3633,7 @@ def _pistol_block(routes: list[RoundRoute], rounds: int = 1) -> RoundTypeReport:
         record=RoundRecord(wins=0, losses=rounds, unknown=0),
         routes=routes,
         route_patterns=[],
+        area_route_patterns=[],
     )
 
 
@@ -3644,6 +3661,7 @@ def test_the_round_type_report_requires_its_routes() -> None:
             deaths=DeathReport(m=0, rounds_missing=1),
             record=RoundRecord(wins=0, losses=1, unknown=0),
             route_patterns=[],
+            area_route_patterns=[],
         )
 
 
@@ -3669,6 +3687,7 @@ def test_only_the_pistol_type_may_carry_routes() -> None:
             record=RoundRecord(wins=0, losses=1, unknown=0),
             routes=[RoundRoute(map_demo_id="Nuke_vs_a", round_no=1, won=True)],
             route_patterns=[],
+            area_route_patterns=[],
         )
 
 
@@ -3985,6 +4004,7 @@ def _save_block(
     round_type: str = "force",
     rounds: int = 3,
     matches: int | None = None,
+    area: list[RoutePattern] | None = None,
 ) -> RoundTypeReport:
     return RoundTypeReport(
         round_type=round_type,
@@ -4007,13 +4027,19 @@ def _save_block(
             else []
         ),
         route_patterns=patterns,
+        area_route_patterns=area or [],
     )
 
 
 def test_the_round_type_report_requires_its_route_patterns() -> None:
     """No default: an empty list is an observation (*nothing recurred*), and
-    a 16.0.0 file defaulted to it would read as blocks sharing no route."""
-    with pytest.raises(ValidationError, match="route_patterns"):
+    a 16.0.0 file defaulted to it would read as blocks sharing no route.
+
+    The area level's list (Story 4.32) is given, and the match is anchored
+    at the line start: ``route_patterns`` is a substring of
+    ``area_route_patterns``, so an unanchored match would pass on the other
+    field's absence."""
+    with pytest.raises(ValidationError, match=r"(?m)^route_patterns$"):
         RoundTypeReport(
             round_type="force",
             sample=sample(unknown=1),
@@ -4027,7 +4053,37 @@ def test_the_round_type_report_requires_its_route_patterns() -> None:
             deaths=DeathReport(m=0, rounds_missing=1),
             record=RoundRecord(wins=0, losses=1, unknown=0),
             routes=[],
+            area_route_patterns=[],
         )
+
+
+def test_the_round_type_report_requires_its_area_route_patterns() -> None:
+    """Story 4.32, schema 24.0.0: the area level's list has no default
+    either -- empty says *nothing recurred at the area level*, which a 23.0.0
+    file, built before the level existed, never observed."""
+    block = _save_block([]).model_dump()
+    del block["area_route_patterns"]
+    with pytest.raises(ValidationError, match=r"(?m)^area_route_patterns$"):
+        RoundTypeReport.model_validate(block)
+
+
+def test_the_area_levels_patterns_answer_to_the_blocks_rules() -> None:
+    """Story 4.32: an area-level pattern is a path over the same rounds, so
+    it is refused on a type that reports none and when it is larger than the
+    block, as a fine one is -- and the message names the list that broke
+    the rule, so a reader is not sent to the fine patterns for it."""
+    with pytest.raises(
+        AggregateError, match="route patterns in area_route_patterns, but only"
+    ):
+        _save_block([], round_type="ot", area=[_pattern()])
+    with pytest.raises(
+        AggregateError, match=r"(?s)pattern in area_route_patterns of .*exceed"
+    ):
+        _save_block([], rounds=1, area=[_pattern()])
+    with pytest.raises(
+        AggregateError, match=r"(?s)pattern in route_patterns of .*exceed"
+    ):
+        _save_block([_pattern()], rounds=1)
 
 
 def test_only_the_pattern_types_may_carry_route_patterns() -> None:
@@ -4039,7 +4095,8 @@ def test_only_the_pattern_types_may_carry_route_patterns() -> None:
     assert _save_block([_pattern()], round_type=ROUTE_ROUND_TYPE).routes
     for name in ("ot", "anomaly"):
         with pytest.raises(
-            AggregateError, match="route patterns, but only pistol, .*, full"
+            AggregateError,
+            match="route patterns in route_patterns, but only pistol, .*, full",
         ):
             _save_block([_pattern()], round_type=name)
 

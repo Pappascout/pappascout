@@ -547,6 +547,37 @@
 #                      a copy.
 #   confidence, source, note -- as above.
 #
+# THE SECOND READING: THE AREA LEVEL (Story 4.32; his answer of 2026-10-22,
+# the lead's decisions 17-21 of review round 2). The route patterns read this
+# table twice. Beside the reading above, the area level (aggregate.area_level)
+# applies one rule, the table's own: a part of a split of an area that is not
+# coarse DISSOLVES -- a position the split places under it reads as the
+# area's own callout -- when NO OTHER AREA OF THE MAP WRITES ITS CALLOUT, as
+# its callout or as a part of its split. No geography is claimed: a place of
+# his built on one split only dissolves too, wherever its spots lie. Twelve
+# dissolved parts hold positions of several game areas (measured 2026-10-22:
+# Anubis's ct, kamera, headshot and dark tolppa; Nuke's hutladder, b rafters,
+# back vents, tuplaovet and controllin portaat; Inferno's minipit; Ancient's
+# long toka kulma); a split renames only its own area's positions, so those
+# other areas' positions already print their own callouts at the fine level,
+# and the area level adds no second name. What stays as written:
+#   * a part another area also writes keeps its name, so "a part named like
+#     an area IS that place" and ONE PLACE ON ONE FLOOR IS ONE REGION hold at
+#     that level too; among them parts another split also lists (Dust2's
+#     goose, a auto and gandalf, UnderA's too; raksatelineet, MidDoors's too);
+#   * a coarse area keeps every part (its own callout is several of his
+#     places);
+#   * a borrowed table (parts_from) and its lender dissolve nothing, every part
+#     written by both: Inferno's sites with Banana, Ancient's BombsiteA with
+#     CTSpawn -- which is how Story 4.27's spawn exemption (his ct in CTSpawn)
+#     holds at both levels on this table.
+# The geometry is the table's own: a dissolved part still claims its spot in
+# table order, so no other part grows into it. A dissolved spot reads with its
+# area's junction; no dissolved part's junction differs from its area's
+# (measured 2026-10-22, and a test guards it). The fine reading above is
+# unchanged; the report prints the second beside it, labelled, only where it
+# says something the first does not.
+#
 # Only callout, junction, coarse, confidence and split change the report, and
 # only those go into the aggregate's parameter hash (AD-1): editing one of
 # them re-runs ``aggregate``; editing a source, a note, a neighbour count, a

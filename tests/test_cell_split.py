@@ -18,11 +18,14 @@ from pathlib import Path
 import pytest
 
 from conftest import REAL_SETTINGS
+from test_aggregate import classified_row, report_for, route_ticks
 from pappascout.domain.aggregate import (
     DEATH_AREA_COLUMNS,
     TICK_AREA_COLUMNS,
     _junction_path,
     _route_place,
+    _uncertain_callouts,
+    area_level,
     named_rows,
     places_for,
 )
@@ -564,6 +567,162 @@ def test_a_split_of_an_area_that_is_not_coarse_keeps_the_rest_as_the_area(
     assert [p.callout for p in outside.parts] == ["a"]
     coarse = _load(tmp_path, _toml_split(_part("a", '"A1a"')))
     assert coarse.part_at(15.0, -1.0, 0.0).callout == "a"
+
+
+def test_the_area_level_dissolves_a_part_no_other_area_writes(
+    tmp_path: Path,
+) -> None:
+    """Story 4.32, the table's rule (review round 2, decision 17): at the
+    area level a part of a split of an area that is **not coarse** dissolves
+    into the area's own callout when no other area of the map writes its
+    callout. *a* is written only on ``Outside``'s split and reads *outside*;
+    *main* is also the game's ``Mini``, so it keeps its name. *c*, a box
+    only, dissolves the same way: a box is the lookup's first step. A
+    **coarse** area keeps every part. The fine table is not touched, no
+    table stays no table, and a table that dissolves nothing is handed back
+    as itself, so the fine patterns are reused (decision 24)."""
+    other = (
+        '\n[de_nuke.Mini]\ncallout = "main"\njunction = false\n'
+        'neighbours = 0\nconfidence = "stated"\nsource = "a test"\n'
+    )
+    alone, shared, boxed = (1.0, -1.0, 0.0), (21.0, -1.0, 0.0), (41.0, -2.0, 0.0)
+    parts = (
+        _part("a", '"A1a"')
+        + _part("main", '"B1a"')
+        + _part("c", boxes="[40.0, 1.0, 45.0, 4.0]")
+    )
+    for coarse in (False, True):
+        text = _toml_split(parts) + other
+        if not coarse:
+            text = text.replace("coarse = true\n", "", 1)
+        path = tmp_path / "callouts.toml"
+        path.write_text(text, encoding="utf-8")
+        table = load_callouts(["de_nuke"], path)["de_nuke"]
+        area = area_level(table)
+        read = {
+            at: _route_place("Outside", area, frozenset(), at).label
+            for at in (alone, shared, boxed)
+        }
+        assert read == {
+            alone: "a" if coarse else "outside",
+            shared: "main",
+            boxed: "c" if coarse else "outside",
+        }
+        assert _route_place("Outside", table, frozenset(), alone).label == "a"
+        assert table["Outside"].split.part_at(*alone).callout == "a"
+        assert (area is table) is coarse
+    assert area_level(None) is None
+
+
+def test_a_dissolved_part_still_claims_its_spot(tmp_path: Path) -> None:
+    """Story 4.32 (review round 2, C3 and C4): a dissolved part keeps its
+    place in the lookup's order, so a later part that overlaps it does not
+    grow into its spot -- the shape of Nuke's *b rafters* over *alakerran
+    sinkku*. *a* (A1a) and the box *c* (in A1b) are written only here and
+    dissolve; *main*, written on ``Mini`` too, is broad over A1a and A1b and
+    keeps its name. At the area level *a*'s and *c*'s spots read *outside*,
+    in the claim step and in the box step alike, and never *main*."""
+    other = (
+        '\n[de_nuke.Mini]\ncallout = "main"\njunction = false\n'
+        'neighbours = 0\nconfidence = "stated"\nsource = "a test"\n'
+    )
+    broad = _part("main", '"A1a", "A1b"').replace(
+        "junction = false", "broad = true\njunction = false"
+    )
+    parts = _part("a", '"A1a"') + _part("c", boxes="[12.0, 1.0, 15.0, 4.0]") + broad
+    text = _toml_split(parts).replace("coarse = true\n", "", 1) + other
+    path = tmp_path / "callouts.toml"
+    path.write_text(text, encoding="utf-8")
+    table = load_callouts(["de_nuke"], path)["de_nuke"]
+    area = area_level(table)
+    claimed, boxed, open_ = (1.0, -1.0, 0.0), (13.0, -2.0, 0.0), (18.0, -1.0, 0.0)
+    fine = {
+        at: _route_place("Outside", table, frozenset(), at).label
+        for at in (claimed, boxed, open_)
+    }
+    assert fine == {claimed: "a", boxed: "c", open_: "main"}
+    wide = {
+        at: _route_place("Outside", area, frozenset(), at).label
+        for at in (claimed, boxed, open_)
+    }
+    assert wide == {claimed: "outside", boxed: "outside", open_: "main"}
+
+
+def test_the_shipped_table_at_the_area_level() -> None:
+    """Story 4.32 on the shipped table, for what only the archive pin held:
+
+    * Nuke's ``Lobby`` (Story 4.23, not coarse) is read whole: no other
+      area writes his *hattuhylly* or *hutladder* (the lead's decision 2);
+    * a borrowed table and its lender dissolve nothing, every part written
+      by both: Inferno's sites with Banana, Ancient's ``BombsiteA`` with
+      ``CTSpawn``. That is how Story 4.27's spawn exemption (his *ct* in
+      ``CTSpawn`` is not stripped as the spawn) holds at both levels on the
+      shipped table -- by ``parts_from``, with no rule of its own -- and
+      Ancient's identity here is its guard (review round 2, decision 20);
+    * no dissolved part's junction differs from its area's, measured
+      2026-10-22 and guarded here (decision 20): a dissolved spot reads with
+      the area's junction, and a difference would change paths unsaid;
+    * no mark is lost, on an area's callout or on a part's, kept or
+      dissolved: every part stays in the area level's table, so *b slope*
+      keeps its *(päätelty)*. It guards against round 1's design, which
+      dropped whole splits and with them the marks their parts carried.
+    """
+    tables = load_callouts(_POOL)
+    lobby = area_level(tables["de_nuke"])["Lobby"].split
+    assert {part.callout for part in lobby.parts} == set(lobby._dissolved)
+    assert not tables["de_nuke"]["Lobby"].split._dissolved
+    inferno, ancient = tables["de_inferno"], tables["de_ancient"]
+    for table, area in (
+        (inferno, "BombsiteA"),
+        (inferno, "BombsiteB"),
+        (ancient, "CTSpawn"),
+        (ancient, "BombsiteA"),
+    ):
+        assert area_level(table)[area] is table[area], area
+    for name, table in tables.items():
+        area = area_level(table)
+        assert _uncertain_callouts(table) <= _uncertain_callouts(area), name
+        for key, entry in area.items():
+            if entry.split is None:
+                continue
+            for part in entry.split.parts:
+                if part.callout in entry.split._dissolved:
+                    assert part.junction == entry.junction, (name, part.callout)
+    assert "b slope" in _uncertain_callouts(area_level(tables["de_dust2"]))
+
+
+def test_the_report_carries_both_levels_from_one_table(tmp_path: Path) -> None:
+    """Story 4.32 through ``build_report``: a block's fine patterns name the
+    part the players stood in, and its area-level patterns -- from the same
+    rounds, by the same engine -- the area's own callout, because the area
+    is not coarse. Every tick of the fixture is at (0, 0, 0), in the part's
+    half-cell A1a."""
+    text = (
+        _toml_split(_part("a", '"A1a"'))
+        .replace("coarse = true\n", "")
+        .replace(
+            "junction = false\n",
+            'junction = true\njunction_source = "a test"\n',
+        )
+    )
+    path = tmp_path / "callouts.toml"
+    path.write_text(text, encoding="utf-8")
+    table = load_callouts(["de_nuke"], path)["de_nuke"]
+    held = {"p1": ["Outside"] * 4, "p2": ["Outside"] * 4, "p3": ["Lobby"] * 4}
+    rows = [classified_row("Nuke_vs_a", n, round_type="force") for n in (3, 4)]
+    ticks = [row for n in (3, 4) for row in route_ticks("Nuke_vs_a", n, held)]
+    report = report_for(rows, ticks, callouts={"de_nuke": table})
+    (block,) = report.maps[0].sides[0].round_types
+
+    def held_by_two(patterns):
+        return [
+            [place.area for place in pattern.path]
+            for pattern in patterns
+            if {r.players for r in pattern.rounds} == {2}
+        ]
+
+    assert held_by_two(block.route_patterns) == [["a"]]
+    assert held_by_two(block.area_route_patterns) == [["outside"]]
 
 
 def test_a_part_must_agree_with_the_area_of_its_name(tmp_path: Path) -> None:

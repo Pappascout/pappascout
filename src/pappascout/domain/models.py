@@ -2171,6 +2171,16 @@ class CellSplit(_Section):
     #: :class:`CalloutEntry` from its ``coarse`` -- derived, so the table
     #: cannot say otherwise.
     _rest_is_area: bool = PrivateAttr(default=False)
+    #: The callouts of the parts this split does **not** place a position
+    #: under: such a position falls to the area's own callout, as one no
+    #: part holds. Empty on the table as loaded; set only on the area
+    #: level's copy of a split of an area that is **not coarse** (Story
+    #: 4.32, :func:`~pappascout.domain.aggregate.area_level`, which asserts
+    #: it), so the geometry -- table order, broad parts, bands -- is the
+    #: table's own and a dissolved part still claims its spot. **In memory
+    #: only**: a private attribute is not a field, so a dump and a
+    #: re-validation drop it, and the copy is never written anywhere.
+    _dissolved: frozenset[str] = PrivateAttr(default_factory=frozenset)
     #: Every named half-cell and region as (part, rectangle, band), in table
     #: order: the lookup's second step reads it front to back.
     _claims: list[tuple[CellPart, _Rect, ZBand | None]] = PrivateAttr(
@@ -2421,7 +2431,10 @@ class CellSplit(_Section):
         split's floor (:attr:`floor_band`, Story 4.24), or -- on a split of an area
         that is not coarse (Story 4.23) -- held by no part's box, half-cell
         or region and band: the rest of the room keeps the area's own
-        callout, and the nearest rule does not apply.
+        callout, and the nearest rule does not apply. On the area level's
+        copy (Story 4.32) also a position whose part is **dissolved**
+        (:attr:`_dissolved`): the part still claims the spot, so no later
+        part takes it, and the position keeps the area's own callout.
 
         **A height band applies only where a player stands** (Story 4.23,
         the lead's decision): a band is measured on the live players' ticks,
@@ -2437,7 +2450,7 @@ class CellSplit(_Section):
         for part in self.parts:
             for box in part.boxes:
                 if box[0] <= px < box[2] and box[1] <= py < box[3]:
-                    return part
+                    return None if part.callout in self._dissolved else part
         for part, rect, band in self._claims:
             if (
                 rect[0] <= px < rect[2]
@@ -2445,7 +2458,7 @@ class CellSplit(_Section):
                 and (stands or band is None)
                 and z_inside(band, z)  # type: ignore[arg-type]
             ):
-                return part
+                return None if part.callout in self._dissolved else part
         if self._rest_is_area:
             return None
         return self._part_of(

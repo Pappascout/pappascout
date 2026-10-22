@@ -614,6 +614,17 @@ ROUTE_INDENT = "  "
 #: **Awaiting the product owner's word**, as :data:`RECORD_VERB` says.
 ROUTE_PATTERN_LABEL = "Reitti"
 
+#: The label of a recurring route read **at the area level** (Story 4.32):
+#: ``Reitti laajemmin: b site, jopa 3 pelaajaa (8/9 kierroksesta)``. A label
+#: and not a mark after the place, because a bracket after a place is where
+#: the place's own marks go (:data:`ROUTE_COARSE_MARK` and its siblings).
+#: *Wider*, and not *by the game's areas*: a part another area of the map
+#: also writes keeps its name at that level
+#: (:func:`~pappascout.domain.aggregate.area_level`), and *alueittain* alone
+#: already means his fine places in the block's kill row. The lead's word
+#: of 2026-10-22.
+ROUTE_PATTERN_AREA_LABEL = f"{ROUTE_PATTERN_LABEL} laajemmin"
+
 #: A pattern's player count when it varied between its rounds:
 #: ``jopa 4 pelaajaa``, the largest group seen on the path. Story 4.12's word
 #: for a peak (:func:`_habit_players_text`), and for its reason: ``enintään``
@@ -1098,6 +1109,10 @@ class RoundTypeView:
     #: :data:`~pappascout.domain.report.ROUTE_PATTERN_ROUND_TYPES`, and on
     #: such a block where nothing recurred.
     patterns: tuple[Line, ...] = ()
+    #: The block's recurring routes read at the area level (Story 4.32),
+    #: printed right after :attr:`patterns`, and only those that say
+    #: something :attr:`patterns` does not (:func:`_area_pattern_lines`).
+    area_patterns: tuple[Line, ...] = ()
     #: A printed pattern names a place the game's way because its map has no
     #: callout table, so the guide names the map (:func:`build_view`).
     patterns_untranslated: bool = False
@@ -1374,6 +1389,9 @@ class _Flags:
     #: guide explains those rows -- only then, for :attr:`routes_shown`'s
     #: reason.
     route_patterns_shown: bool = False
+    #: A block printed a recurring route at the area level (Story 4.32), so
+    #: the guide says how that level is read -- only then.
+    area_route_patterns_shown: bool = False
 
     def absorb(self, other: "_Flags", *, keep: bool) -> None:
         """Merge one row's flags into the whole report's bookkeeping.
@@ -3569,6 +3587,9 @@ def _route_pattern_lines(
     *,
     matches: bool,
     recency: bool,
+    patterns: Sequence[RoutePattern] | None = None,
+    label: str = ROUTE_PATTERN_LABEL,
+    said: frozenset[Claim] = frozenset(),
 ) -> tuple[list[Line], bool]:
     """The block's recurring routes as rows (Story 4.14), and whether a
     **printed** one names a place in the game's words for want of a callout
@@ -3622,8 +3643,19 @@ def _route_pattern_lines(
     every other row's do: ``matches`` is :func:`_block_states_matches` and
     ``recency`` :func:`_map_states_recency`. The players are the group's
     size on the path, :data:`ROUTE_PATTERN_PEAK` when it varied.
+
+    ``patterns`` and ``label`` default to the block's fine patterns and
+    :data:`ROUTE_PATTERN_LABEL`; the area level (Story 4.32) hands in its own
+    and is selected by the same two rules (:func:`_area_pattern_lines`),
+    and with ``said`` -- the claims the block's fine lines already make -- a
+    selected line making one of them is left out. Its marks are raised all
+    the same, and that is exact rather than loose: a line left out makes a
+    printed fine line's claim, text and all, so that line carries every mark
+    it does.
     """
-    recurring = [p for p in report_type.route_patterns if p.n >= min_n]
+    if patterns is None:
+        patterns = report_type.route_patterns
+    recurring = [p for p in patterns if p.n >= min_n]
     printed = [
         pattern
         for pattern in recurring
@@ -3653,27 +3685,67 @@ def _route_pattern_lines(
             players = f"{ROUTE_PATTERN_PEAK} {players}"
         if pattern.stayed:
             players = f"{players} {ROUTE_PATTERN_STAYED}"
-        lines.append(
-            Line(
-                label=ROUTE_PATTERN_LABEL,
-                claims=(
-                    Claim(
-                        text=f"{path}, {players}",
-                        n=pattern.n,
-                        m=report_type.sample.rounds,
-                        matches_n=pattern.matches if matches else None,
-                        matches_m=report_type.sample.matches if matches else None,
-                        newest=pattern.newest if recency else None,
-                    ),
-                ),
-            )
+        claim = Claim(
+            text=f"{path}, {players}",
+            n=pattern.n,
+            m=report_type.sample.rounds,
+            matches_n=pattern.matches if matches else None,
+            matches_m=report_type.sample.matches if matches else None,
+            newest=pattern.newest if recency else None,
         )
+        if claim in said:
+            continue
+        lines.append(Line(label=label, claims=(claim,)))
     if lines:
         flags.route_patterns_shown = True
     untranslated = any(
         place.flag == "no_table" for pattern in printed for place in pattern.path
     )
     return lines, untranslated
+
+
+def _area_pattern_lines(
+    report_type: RoundTypeReport,
+    min_n: int,
+    flags: _Flags,
+    fine: Sequence[Line],
+    *,
+    matches: bool,
+    recency: bool,
+) -> list[Line]:
+    """The block's recurring routes **at the area level** (Story 4.32) that
+    say something its fine lines do not.
+
+    Selected by :func:`_route_pattern_lines`' own rules -- the block's
+    threshold and no redundant prefix, among the area level's patterns --
+    and then **an area line is printed unless a printed fine line of the
+    block makes the same claim**: the same places, players, round count,
+    matches and recency, only the label apart -- **not the round set**,
+    which no printed claim shows. A line the reader cannot tell from a fine
+    one tells him nothing (the lead's decision of 2026-10-15, measured in
+    ``alueittain-suunnitelma-2026-10-15.md``: a round-set rule hid two
+    lines differing only in their players, and a per-round rule printed one
+    twin of a fine line character for character). Measured 2026-10-22 on
+    the archive's four teams: the rule hides 97 area lines, and every one
+    has the round set of the fine pattern making its claim (review round 2,
+    decision 25).
+
+    Selection only (AD-10): every area-level pattern of two rounds or more
+    is in ``report.json``, printed or not.
+    """
+    lines, _ = _route_pattern_lines(
+        report_type,
+        min_n,
+        flags,
+        matches=matches,
+        recency=recency,
+        patterns=report_type.area_route_patterns,
+        label=ROUTE_PATTERN_AREA_LABEL,
+        said=frozenset(claim for line in fine for claim in line.claims),
+    )
+    if lines:
+        flags.area_route_patterns_shown = True
+    return lines
 
 
 def _round_type_view(
@@ -3807,6 +3879,17 @@ def _round_type_view(
         matches=_block_states_matches(report_type),
         recency=recency,
     )
+    # The area level adds no untranslated name: a map with no table has no
+    # part to dissolve (:func:`~pappascout.domain.aggregate.area_level`), so
+    # its area lines are its fine lines and none of them prints.
+    area_patterns = _area_pattern_lines(
+        report_type,
+        min_n,
+        flags,
+        patterns,
+        matches=_block_states_matches(report_type),
+        recency=recency,
+    )
 
     return RoundTypeView(
         round_type=report_type.round_type,
@@ -3822,6 +3905,7 @@ def _round_type_view(
         notes=tuple(notes),
         routes=_route_views(report_type, played_maps, flags),
         patterns=tuple(patterns),
+        area_patterns=tuple(area_patterns),
         patterns_untranslated=patterns_untranslated,
     )
 
@@ -5932,6 +6016,28 @@ def _legend(
             "olisivat vierekkäin, ja raportti ei nimeä kuviota. Kaikki "
             "vähintään kahdella kierroksella toistuneet reitit kierroksineen "
             "ovat report.jsonissa kentässä route_patterns."
+        )
+    # Story 4.32: the area level, said once and only where a line printed.
+    # It states the table's rule and no geography (review round 2,
+    # decisions 17, 18, 21 and 25): a place no other area writes is read as
+    # the area the player was in, one another area also writes keeps its
+    # name, a coarse area stays fine, a line is left out on the same claim
+    # -- places, players, round count, matches and recency, not the round
+    # set -- and no map is named, as the note goes into every team's report.
+    if flags.area_route_patterns_shown:
+        notes.append(
+            f'"{ROUTE_PATTERN_AREA_LABEL}:" -rivit ovat lohkon toistuvat '
+            "reitit samoista sijainneista luettuina laajemmin: tarkka paikka, "
+            "jonka nimeä mikään muu kartan alue ei käytä, luetaan sen pelin "
+            "alueen calloutina, jossa pelaaja oli, mutta paikka, jonka nimeä "
+            "myös toinen alue käyttää, pitää nimensä, ja alueella, jonka oma "
+            "nimi on karkea, paikat ovat tarkkoja. Siksi reitin kohdat voivat "
+            f'erota "{ROUTE_PATTERN_LABEL}:"-rivin kohdista. Rivi jätetään pois, '
+            f'kun lohkon tulostettu "{ROUTE_PATTERN_LABEL}:"-rivi sanoo saman: '
+            "samat paikat, pelaajat, kierrosmäärä, ottelut ja uusin ottelu; "
+            "sitä, mitkä kierrokset ne ovat, ei verrata. Kaikki laajemmin "
+            "toistuneet reitit ovat report.jsonissa kentässä "
+            "area_route_patterns."
         )
     # THE VOCABULARY (Story 4.15), said once for the whole report: every
     # place is his callout, a merged callout is one place with one count,

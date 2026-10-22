@@ -37,6 +37,9 @@
       "short_report.track_seconds",
       "short_report.burst_seconds",
       "short_report.floor_dwell_seconds"
+    ],
+    "24.0.0": [
+      "maps[].sides[].round_types[].area_route_patterns"
     ]
   }
 }

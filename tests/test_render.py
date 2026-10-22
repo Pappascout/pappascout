@@ -122,7 +122,9 @@ from pappascout.render.view import (
     RECENCY_NEWEST_INCLUDED,
     ROUND_LABEL,
     ROUTE_ARROW,
+    ROUTE_COARSE_MARK,
     ROUTE_DIED,
+    ROUTE_PATTERN_AREA_LABEL,
     ROUTE_PATTERN_LABEL,
     ROUTE_PATTERN_PEAK,
     ROUTE_PATTERN_STAYED,
@@ -489,6 +491,7 @@ def round_type(
     matches: int | None = None,
     routes: list[RoundRoute] | None = None,
     route_patterns: list[RoutePattern] | None = None,
+    area_route_patterns: list[RoutePattern] | None = None,
 ) -> RoundTypeReport:
     return RoundTypeReport(
         round_type=name,
@@ -542,6 +545,7 @@ def round_type(
             )
         ),
         route_patterns=route_patterns or [],
+        area_route_patterns=area_route_patterns or [],
     )
 
 
@@ -9971,11 +9975,18 @@ def pattern_block(
     rounds: int = 7,
     matches: int = 4,
     name: str = "force",
+    area: list[RoutePattern] | None = None,
 ) -> Report:
-    """One save block on one map of ``matches`` hand-imported demos."""
+    """One save block on one map of ``matches`` hand-imported demos, with
+    ``area`` its area-level patterns (Story 4.32)."""
     ids = [f"d{n}" for n in range(matches)]
     entry = round_type(
-        name, rounds, demos=matches, matches=matches, route_patterns=patterns
+        name,
+        rounds,
+        demos=matches,
+        matches=matches,
+        route_patterns=patterns,
+        area_route_patterns=area,
     )
     return report(
         [
@@ -9989,11 +10000,13 @@ def pattern_block(
     )
 
 
-def pattern_lines(entry: Report) -> list[str]:
+def pattern_lines(entry: Report, label: str = ROUTE_PATTERN_LABEL) -> list[str]:
+    """A block's printed pattern rows under one label: the fine level's by
+    default, the area level's (Story 4.32) with its own."""
     return [
         line
         for line in render(entry).splitlines()
-        if line.startswith(f"- {ROUTE_PATTERN_LABEL}:")
+        if line.startswith(f"- {label}:")
     ]
 
 
@@ -10049,6 +10062,199 @@ def test_a_prefix_that_recurs_more_is_printed_beside_its_extension() -> None:
         ]
     )
     assert len(pattern_lines(entry)) == 2
+
+
+# --- The area level beside the fine places (Story 4.32) -----------------------
+
+
+#: The opening of the guide's area-level note, from the label it explains.
+AREA_GUIDE = f'"{ROUTE_PATTERN_AREA_LABEL}:" -rivit'
+
+
+def area_pattern_lines(entry: Report) -> list[str]:
+    return pattern_lines(entry, ROUTE_PATTERN_AREA_LABEL)
+
+
+#: The opening of the guide's note on the fine ``Reitti:`` lines.
+ROUTE_GUIDE = f'"{ROUTE_PATTERN_LABEL}:" pistooli-'
+
+
+def test_an_area_line_prints_after_the_fine_lines_under_its_own_label() -> None:
+    """A case the shipped table produces: Anubis's *pizza* is written on
+    BombsiteB's split only, so at the area level it dissolves into *b site*
+    and a hold the fine place broke up reads whole. The area line prints
+    right after the block's fine lines, labelled, and the guide says how
+    the level is read."""
+    entry = pattern_block(
+        [pattern(["pizza"], [2, 2, 2], stayed=True)],
+        area=[pattern(["b site"], [3, 2, 3, 2])],
+    )
+    text = render(entry)
+    rows = text.splitlines()
+    fine = rows.index(
+        f"- {ROUTE_PATTERN_LABEL}: pizza, 2 pelaajaa {ROUTE_PATTERN_STAYED} "
+        f"(3/7 kierroksesta, 3/4 {MATCH_SAMPLE_UNIT})"
+    )
+    assert rows[fine + 1] == (
+        f"- {ROUTE_PATTERN_AREA_LABEL}: b site, {ROUTE_PATTERN_PEAK} 3 pelaajaa "
+        f"(4/7 kierroksesta, 4/4 {MATCH_SAMPLE_UNIT})"
+    )
+    assert text.count(AREA_GUIDE) == 1
+    # The note states the table's rule and what holds (review round 2,
+    # decisions 18, 21, 25 and 26): a place no other area names is read as
+    # the player's area, one another area names keeps it, a coarse area
+    # stays fine, the points may differ, what the same-claim rule compares
+    # and what it does not, and the field.
+    (note,) = [row for row in rows if AREA_GUIDE in row]
+    for words in (
+        "jonka nimeä mikään muu kartan alue ei käytä, luetaan sen pelin "
+        "alueen calloutina, jossa pelaaja oli",
+        "myös toinen alue käyttää, pitää nimensä",
+        "alueella, jonka oma nimi on karkea, paikat ovat tarkkoja",
+        f'Siksi reitin kohdat voivat erota "{ROUTE_PATTERN_LABEL}:"-rivin '
+        "kohdista",
+        f'Rivi jätetään pois, kun lohkon tulostettu "{ROUTE_PATTERN_LABEL}:"-rivi '
+        "sanoo saman: samat paikat, pelaajat, kierrosmäärä, ottelut ja uusin "
+        "ottelu; sitä, mitkä kierrokset ne ovat, ei verrata",
+        "kentässä area_route_patterns.",
+    ):
+        assert words in note, words
+
+
+def test_an_area_line_alone_writes_the_route_guide_too() -> None:
+    """An area line is a route row like a fine one -- the stayed word, the
+    peak word, the arrow -- so where it is the block's only route row the
+    guide's note on route rows is written beside the area level's own."""
+    text = render(pattern_block([], area=[pattern(["b site"], [3, 3, 3])]))
+    assert text.count(ROUTE_GUIDE) == 1
+    assert text.count(AREA_GUIDE) == 1
+    assert ROUTE_GUIDE not in render(pattern_block([]))
+
+
+def test_an_area_line_with_other_matches_or_recency_is_printed() -> None:
+    """The claim is compared whole: the same place, players and rounds in
+    other matches, or with the newest match in where the fine line's was
+    not, says something the fine line does not, and prints."""
+    fine = pattern(["b site"], [2, 2, 2], demos=["d0", "d0", "d1"], newest=False)
+    other_matches = pattern(["b site"], [2, 2, 2], newest=False)
+    other_recency = pattern(
+        ["b site"], [2, 2, 2], demos=["d0", "d0", "d1"], newest=True
+    )
+    for area in (other_matches, other_recency):
+        assert len(area_pattern_lines(pattern_block([fine], area=[area]))) == 1
+    assert area_pattern_lines(pattern_block([fine], area=[fine])) == []
+
+
+def test_the_twin_with_a_certain_name_is_printed() -> None:
+    """The lead's decision 4: a path naming other places on the same rounds
+    and players is another claim and prints -- the case measured on a250400,
+    ``b doors -> b site`` beside his ``b slope`` (inferred) ``-> b site``,
+    where the area level said the name is certain. Under the table's rule
+    of 2026-10-22 that archive pair is gone (another area writes *b slope*
+    too, so it keeps its name); the rule it stands for is this."""
+    fine = pattern(["b slope", "b site"], [1, 1, 1], stayed=True)
+    fine = fine.model_copy(
+        update={
+            "path": [
+                place("b slope", "inferred"),
+                place("b site"),
+            ]
+        }
+    )
+    area = pattern(["b doors", "b site"], [1, 1, 1], stayed=True)
+    assert area_pattern_lines(pattern_block([fine], area=[area])) == [
+        f"- {ROUTE_PATTERN_AREA_LABEL}: b doors {ROUTE_ARROW} b site, 1 pelaaja "
+        f"{ROUTE_PATTERN_STAYED} (3/7 kierroksesta, 3/4 {MATCH_SAMPLE_UNIT})"
+    ]
+
+
+def test_an_area_line_making_a_fine_lines_claim_is_not_printed() -> None:
+    """The lead's rule of 2026-10-15: an area line prints unless a printed
+    fine line of its block makes the same claim -- path, players and rounds
+    alike, only the label apart. Where it is the only area line, the guide's
+    note about the level is not written either."""
+    same = pattern(["mid doors"], [2, 2, 2, 2])
+    entry = pattern_block([same], area=[same])
+    assert area_pattern_lines(entry) == []
+    assert AREA_GUIDE not in render(entry)
+
+
+def test_an_area_line_differing_only_in_its_players_is_printed() -> None:
+    """Measured in alueittain-suunnitelma-2026-10-15.md: the area level's
+    *mid talo, jopa 3* beside the fine *mid talo, 2* on the same rounds is a
+    line the splits broke -- the third player stood in the same game area
+    at a spot named otherwise -- so it prints."""
+    entry = pattern_block(
+        [pattern(["mid talo"], [2, 2, 2, 2])],
+        area=[pattern(["mid talo"], [3, 2, 2, 2])],
+    )
+    assert area_pattern_lines(entry) == [
+        f"- {ROUTE_PATTERN_AREA_LABEL}: mid talo, {ROUTE_PATTERN_PEAK} 3 "
+        f"pelaajaa (4/7 kierroksesta, 4/4 {MATCH_SAMPLE_UNIT})"
+    ]
+
+
+def test_an_area_line_with_a_fine_lines_words_on_other_rounds_is_printed() -> None:
+    """The claim is compared whole and not by its words: an area line naming
+    the same place and players as a fine line, over more rounds, says what
+    the fine line does not -- the rounds the split names took apart."""
+    entry = pattern_block(
+        [pattern(["b site"], [2, 2, 2])],
+        area=[pattern(["b site"], [2, 2, 2, 2])],
+    )
+    assert area_pattern_lines(entry) == [
+        f"- {ROUTE_PATTERN_AREA_LABEL}: b site, 2 pelaajaa "
+        f"(4/7 kierroksesta, 4/4 {MATCH_SAMPLE_UNIT})"
+    ]
+
+
+def test_the_area_level_is_selected_by_the_blocks_own_rules() -> None:
+    """The block's threshold and the redundant-prefix rule apply among the
+    area level's own patterns, as among the fine ones: two rounds of seven
+    do not print, and a moved prefix whose rounds a printed extension holds
+    is hidden."""
+    entry = pattern_block(
+        [],
+        area=[
+            pattern(["b site"], [2, 2]),
+            pattern(["a site"], [3, 3, 3]),
+            pattern(["a site", "ct"], [2, 2, 2]),
+        ],
+    )
+    assert area_pattern_lines(entry) == [
+        f"- {ROUTE_PATTERN_AREA_LABEL}: a site {ROUTE_ARROW} ct, 2 pelaajaa "
+        f"(3/7 kierroksesta, 3/4 {MATCH_SAMPLE_UNIT})"
+    ]
+
+
+def test_a_mark_on_an_area_line_is_explained() -> None:
+    """A printed area line's marks reach the guide as a fine line's do: a
+    coarse place there writes the coarse note, an alternation the return
+    note, and a block whose area line carries neither writes neither."""
+    coarse_note = f"({ROUTE_COARSE_MARK.strip(' ()')}) paikan perässä"
+    return_note = f"A {ROUTE_RETURN} B reitillä"
+    back = RoutePattern(
+        path=[
+            RoutePlace(
+                area="b site", flag=None, alternates_with="banana",
+                alternates_flag=None,
+            )
+        ],
+        stayed=True,
+        rounds=[
+            RoutePatternRound(map_demo_id=f"d{n}", round_no=n + 1, players=1)
+            for n in range(3)
+        ],
+        newest=None,
+    )
+    shown = render(
+        pattern_block([], area=[pattern(["outside"], [2, 2, 2], flag="coarse"), back])
+    )
+    assert coarse_note in shown
+    assert return_note in shown
+    plain = render(pattern_block([], area=[pattern(["b site"], [2, 2, 2])]))
+    assert coarse_note not in plain
+    assert return_note not in plain
 
 
 def test_a_prefix_as_frequent_as_its_extension_is_not_printed() -> None:
