@@ -2982,18 +2982,19 @@ def _render_aggregate(result: StageResult) -> str:
 
     for entry in stats.get("demos_without_replay") or ():
         command = entry.get("command")
+        if entry.get("cause") == "no_track":
+            why = "no track was parsed for those rounds."
+        else:
+            why = "the demo was parsed before the replay's tables. " + (
+                f"Parse it again: {command}"
+                if command
+                else "Its demo is not in the archive, so it cannot be parsed "
+                "again."
+            )
         lines.append(
             _line(
                 "No replay",
-                f"{entry['map_demo_id']}: shown rounds without a replay -- the "
-                "demo was parsed before the replay's tables, or no track was "
-                "parsed for the round. "
-                + (
-                    f"Parse it again: {command}"
-                    if command
-                    else "Its demo is not in the archive, so it cannot be "
-                    "parsed again."
-                ),
+                f"{entry['map_demo_id']}: shown rounds without a replay -- {why}",
             )
         )
 

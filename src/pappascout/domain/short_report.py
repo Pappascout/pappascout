@@ -684,6 +684,7 @@ def _replay(
     return ShortReplay(
         step_seconds=step,
         end_seconds=end,
+        step_count=last + 1,
         tracks=tracks,
         deaths=[
             ShortDeath(
@@ -885,14 +886,28 @@ def _floors(
 ) -> str:
     """Each step's floor (:attr:`~pappascout.domain.report.ReplayTrack.floors`):
     :meth:`~pappascout.domain.report.MapPicture.floor_of` its height, then
-    every visit to another floor shorter than :data:`REPLAY_FLOOR_DWELL_SECONDS`
-    with the same floor before and after it put on that floor, until none
-    is left. A visit's length is from its first step to its last, plus one
-    step; the unseen steps inside it count."""
+    every short visit to another floor, with the same floor before and after
+    it, put on that floor, one at a time until none is left.
+
+    **A visit is short in steps, not seconds:** when the steps between the
+    surrounding floor's seen steps -- the visit's and the unseen ones alike
+    -- are fewer than ``round(REPLAY_FLOOR_DWELL_SECONDS / step)``. No float
+    comparison decides four steps against five, and a lone seen step inside
+    20 s of unseen ones is no short visit. Only the visit's seen steps
+    change floor; an unseen one stays unseen.
+
+    Two properties of the rule, accepted (review round 3): **jitter at a
+    real floor change can delay the drawn change by up to the dwell** (3 of
+    the 301 Nuke changes on the archive's four teams, by 0.75-1.0 s; the
+    legend says short visits are drawn on the floor around them); and **a
+    short visit at a track's end is never absorbed**, because a real change
+    on the end tick looks the same (2 of 650 Nuke tracks: one jitter, one
+    real)."""
     floors = [
         None if p is None else (picture.floor_of(p[2]) if picture else 0)
         for p in points
     ]
+    dwell = round(REPLAY_FLOOR_DWELL_SECONDS / step)
     while True:
         runs: list[list[int]] = []  # [floor, first step, last step]
         for i, floor in enumerate(floors):
@@ -906,8 +921,7 @@ def _floors(
             (
                 (before[0], visit)
                 for before, visit, after in zip(runs, runs[1:], runs[2:])
-                if before[0] == after[0]
-                and (visit[2] - visit[1] + 1) * step < REPLAY_FLOOR_DWELL_SECONDS
+                if before[0] == after[0] and after[1] - before[2] - 1 < dwell
             ),
             None,
         )
@@ -946,8 +960,11 @@ def _track_steps(tracks: pl.DataFrame) -> dict[str, float]:
 
 
 def _rules(
-    ticks: Sequence[Mapping[str, Any]], track_steps: Mapping[str, float]
+    ticks: Sequence[Mapping[str, Any]], track_steps: Iterable[float]
 ) -> ShortReportRules:
+    """The short report's rules. ``track_steps`` are the **shown replays'**
+    steps: one stated when they agree, else none."""
+    track_steps = set(track_steps)
     grid = sorted(
         {
             _sample_seconds(t)
@@ -964,11 +981,7 @@ def _rules(
         before_death_seconds=PICTURE_BEFORE_DEATH_SECONDS,
         sample_seconds=grid,
         sample_interval_seconds=steps.pop() if len(steps) == 1 else None,
-        track_seconds=(
-            next(iter(set(track_steps.values())))
-            if len(set(track_steps.values())) == 1
-            else None
-        ),
+        track_seconds=next(iter(track_steps)) if len(track_steps) == 1 else None,
         burst_seconds=REPLAY_BURST_SECONDS,
         floor_dwell_seconds=REPLAY_FLOOR_DWELL_SECONDS,
     )
@@ -1041,6 +1054,17 @@ def with_short_rounds(
     # Validated again as a whole: ``model_copy`` does not run the validators.
     return Report.model_validate(
         report.model_copy(
-            update={"maps": maps, "short_report": _rules(ticks, track_steps)}
+            update={
+                "maps": maps,
+                "short_report": _rules(
+                    ticks,
+                    (
+                        r.replay.step_seconds
+                        for m in maps
+                        for r in m.short_rounds or []
+                        if r.replay is not None
+                    ),
+                ),
+            }
         ).model_dump()
     )

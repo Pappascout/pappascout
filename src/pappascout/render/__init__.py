@@ -127,13 +127,22 @@ SHORT_FORMAT_PATH = Path(__file__).resolve().parent / "short.py"
 def short_format_digest() -> str:
     """The sha256 of :data:`SHORT_FORMAT_PATH`'s source, as
     :func:`template_digest` digests the template, for the ``render`` stage's
-    parameter hash.
+    parameter hash (:func:`source_digest`)."""
+    return source_digest(SHORT_FORMAT_PATH)
+
+
+def source_digest(path: Path) -> str:
+    """The sha256 of a module's source, for a stage whose result carries
+    code no setting holds: ``render`` for ``render/short.py``, ``aggregate``
+    for ``domain/short_report.py`` (Story 5.2). The one way both are hashed.
 
     The line endings are normalised by ``read_text`` itself, which reads in
     universal-newline mode (measured 2026-10-14: a CRLF file reads as
-    ``"a\\nb\\n"``), so a CRLF and an LF checkout digest alike.
+    ``"a\\nb\\n"``), so a CRLF and an LF checkout digest alike. Any edit
+    moves it, a comment's too: the stage then runs again for nothing, the
+    safe direction (AD-1).
     """
-    return _digest(SHORT_FORMAT_PATH.read_text(encoding="utf-8"))
+    return _digest(path.read_text(encoding="utf-8"))
 
 
 def _digest(text: str) -> str:

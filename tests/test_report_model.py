@@ -1759,7 +1759,12 @@ def _with_a_short_round(report: Report) -> Report:
     from pappascout.domain.report import ShortReplay
 
     replay = ShortReplay(
-        step_seconds=0.25, end_seconds=0.0, tracks=[], deaths=[], grenades=[]
+        step_seconds=0.25,
+        end_seconds=0.0,
+        step_count=1,
+        tracks=[],
+        deaths=[],
+        grenades=[],
     )
     return Report.model_validate(
         report.model_copy(

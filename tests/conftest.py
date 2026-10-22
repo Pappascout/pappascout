@@ -383,7 +383,7 @@ def require_replay(*map_demo_ids: str) -> Path:
                     f"Demo {map_demo_id} was parsed before Story 5.2: it has no "
                     f"{name}.parquet ({table}), so the replay is not tested "
                     f"against this archive. Run: uv run pappascout parse "
-                    f"{map_demo_id} --force"
+                    f"{map_demo_id}"
                 )
     return root
 

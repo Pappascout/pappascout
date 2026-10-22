@@ -5,7 +5,22 @@ about to run again, it builds the manifest it expects and compares it with the
 one on disk: if they match, the stage is skipped. This is the mechanism that
 lets a threshold adjustment finish in seconds -- parsing is not run again,
 because the ``parse`` manifest's ``params_hash`` is computed from the
-``[parse]`` section alone and does not change.
+``[parse]`` section and a named list of code inputs, neither of which a
+threshold moves.
+
+**What a ``params_hash`` covers (AD-1, AD-3):** the settings sections the
+stage reads (``parse``: ``[parse]``; ``classify``: ``[thresholds]``,
+``[league]``, ``[economy]``; ``aggregate``: the named ``[thresholds]`` and
+``[league]`` keys and ``[aggregate]``; ``render``: ``[report]``), plus a
+**named** list of code inputs (``parse``: the weapon classification digest,
+``TRACK_STEP_SECONDS``, ``BURST_MATCH_TICKS``, ``BURST_EVENTS``;
+``aggregate``: the hashed callout fields and the source of
+``domain/short_report.py``; ``render``: its template and the source of
+``render/short.py``). **All other code is unhashed**: a change there --
+``_one_burst_each``, the floor rule (``MapPicture.floor_of``,
+``PictureFloor.holds``, ``z_inside``), any other function -- needs
+``--force`` to reach a result already in the archive; ``render`` always
+runs again anyway.
 
 Input digests are **not recomputed from the files**; they are read from the
 inputs' own meta or manifest files, or -- for an input that has neither --
@@ -153,7 +168,9 @@ class Manifest(BaseModel):
             input.
         stage: Name of the stage, for example ``"parse"``.
         inputs: The inputs with their ids and digests.
-        params_hash: Digest of **only** the settings section the stage reads.
+        params_hash: Digest of the settings sections the stage reads and of
+            its named code inputs -- never another section (the module
+            docstring).
         tool_versions: Tool versions this stage's result depends on. See the
             rule in the module docstring -- not pappascout's own version.
         created_at: Creation time in UTC.

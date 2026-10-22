@@ -1443,7 +1443,7 @@ def test_the_ct_line_names_by_callout_and_split_position(tmp_path: Path) -> None
 
 def test_the_rules_name_the_short_grenades() -> None:
     assert SHORT_GRENADES == ("smoke", "molotov", "incendiary")
-    assert _rules([], {}).grenades == list(SHORT_GRENADES)
+    assert _rules([], []).grenades == list(SHORT_GRENADES)
 
 
 def _two_splits(tmp_path: Path, second_image: str):

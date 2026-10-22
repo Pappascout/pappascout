@@ -55,8 +55,10 @@ from pappascout.domain.short_report import (
 )
 from pappascout.errors import ParseError
 from pappascout.render.short import (
+    DOT_RADIUS,
     FLASH_RADIUS,
     HE_RADIUS,
+    REPLAY_FIRE_RADIUS,
     REPLAY_GRENADE_CODE,
     REPLAY_NAMES_FI,
     SIDE_COLOUR,
@@ -287,6 +289,15 @@ def test_the_stage_numbers_the_tracks_and_drops_the_warmup(
         ("TRACK_STEP_SECONDS", 0.5),
         ("BURST_MATCH_TICKS", 6),
         ("BURST_EVENTS", {**dp.BURST_EVENTS, "decoy_started": (None, frozenset())}),
+        # An event's expiry, and its types, each on its own.
+        (
+            "BURST_EVENTS",
+            {**dp.BURST_EVENTS, "hegrenade_detonate": ("x", frozenset({"he"}))},
+        ),
+        (
+            "BURST_EVENTS",
+            {**dp.BURST_EVENTS, "hegrenade_detonate": (None, frozenset({"smoke"}))},
+        ),
     ],
 )
 def test_the_parse_hash_holds_the_codes_parse_constants(
@@ -397,6 +408,7 @@ def test_smoke_he_and_flash_bursts_match_their_trajectory_by_id_and_window(
         _burst_row(f + 140, 7, x=11.0),
         _burst_row(f + 1045, 7, x=22.0),
         _burst_row(f + 1046, 7, x=23.0),  # the same burst, recorded again
+        _burst_row(f + 1047, 7, x=24.0),  # and again, two ticks after it
         _burst_row(f + 1500, 99),  # no trajectory has id 99
         # The HE's id inside its window, but a smoke's event.
         _burst_row(f + 210, 8, x=88.0),
@@ -404,6 +416,10 @@ def test_smoke_he_and_flash_bursts_match_their_trajectory_by_id_and_window(
     fake.events["smokegrenade_expired"] = [
         # Before the first smoke's burst: an earlier use of the id.
         _burst_row(f + 60, 7),
+        # On the first smoke's own burst tick: not after it.
+        _burst_row(f + 140, 7),
+        # On the second smoke's burst tick: not before the id's next burst.
+        _burst_row(f + 1045, 7),
         # The second smoke's. The first recorded none of its own, so it
         # must not take this one.
         _burst_row(f + 1045 + 1412, 7),
@@ -468,6 +484,8 @@ def test_a_fire_matches_its_trajectory_by_time_and_place_nearest_first(
         {"tick": f + 926, "entityid": 560, "x": 1160.0, "y": 0.0, "z": 0.0},
         # An HE's end exactly: not a fire.
         {"tick": f + 1329, "entityid": 561, "x": 1360.0, "y": -200.0, "z": 0.0},
+        # Two ticks late, the limit itself: the third fire's.
+        {"tick": f + 931, "entityid": 562, "x": 1160.0, "y": 0.0, "z": 0.0},
     ]
     fake.events["inferno_expire"] = [
         {"tick": f + 882, "entityid": 555, "x": 0.0, "y": 0.0, "z": 0.0},
@@ -483,10 +501,10 @@ def test_a_fire_matches_its_trajectory_by_time_and_place_nearest_first(
         by_no[second["grenade_no"]]["z"],
     ) == (530 / TICK_RATE, 882 / TICK_RATE, 1215.0, -60.0)
     assert by_no[first["grenade_no"]]["x"] == 1040.0
-    assert third["grenade_no"] not in by_no
+    assert by_no[third["grenade_no"]]["burst_t_s"] == 931 / TICK_RATE
     (he,) = _thrown(tables, "he")
     assert by_no[he["grenade_no"]]["x"] == 7.0
-    assert len(by_no) == 3
+    assert len(by_no) == 4
     assert adapter.diagnostics.bursts_without_grenade == 5
 
     # The radius is the setting's: at 100 units the burn 120 away matches
@@ -494,6 +512,23 @@ def test_a_fire_matches_its_trajectory_by_time_and_place_nearest_first(
     tables, adapter = _parse(fake, tmp_path, fire_match_units=100.0)
     by_no = {b["grenade_no"]: b for b in tables.bursts.to_dicts()}
     assert by_no[first["grenade_no"]]["x"] == 1160.0
+
+
+@pytest.mark.parametrize("away, matched", [(127.9, True), (128.0, False)])
+def test_a_fires_burn_matches_closer_than_the_radius(
+    tmp_path: Path, away: float, matched: bool
+) -> None:
+    """``fire_match_units`` is a strict bound: a burn exactly 128 units from
+    the fire's end is not its burn."""
+    rounds = long_match(played=1, duration=4000)
+    f = rounds[0].freeze_tick
+    rounds[0].grenades = [(20, A_PLAYERS[0], "CMolotovProjectile", 500, 30)]
+    fake = build(rounds)
+    fake.events["inferno_startburn"] = [
+        {"tick": f + 529, "entityid": 555, "x": 1160.0 + away, "y": 0.0, "z": 0.0},
+    ]
+    tables, _ = _parse(fake, tmp_path)
+    assert (tables.bursts.height == 1) is matched
 
 
 def test_a_burst_event_missing_a_field_is_a_library_rename(tmp_path: Path) -> None:
@@ -626,10 +661,13 @@ AT_470 = MapPicture(
 )
 
 
-def _floored(heights: list[float]) -> tuple[str, list[int]]:
+def _floored(heights: list[float | None]) -> tuple[str, list[int]]:
+    """A track at ``heights`` every 0.25 s on :data:`AT_470`; ``None`` is a
+    step the player is not seen at."""
     steps = [0.25 * k for k in range(len(heights))]
     rows = [
-        {**r, "z": z} for r, z in zip(_track_rows("a", OWN, "T", steps), heights)
+        {**r, "z": 0.0 if z is None else z, "is_alive": z is not None}
+        for r, z in zip(_track_rows("a", OWN, "T", steps), heights)
     ]
     (shown,) = build_short([row("pistol")], LOBBY, tracks=_frame(rows), picture=AT_470)
     (track,) = shown.replay.tracks
@@ -648,6 +686,17 @@ def _floored(heights: list[float]) -> tuple[str, list[int]]:
         ([-506, -459, -446, -480, -472, -460], "000001", [5]),
         # A visit of four steps lasts the dwell itself: it stays.
         ([-480, -460, -460, -460, -460, -480], "011110", [1, 5]),
+        # Two short visits: one pass absorbs one, the second the other.
+        ([-480, -460, -480, -460, -480], "00000", []),
+        # The span counts the unseen steps: one step above, then three
+        # unseen, is four steps between the lower floor's -- not short.
+        ([-480, -460, None, None, None, -480], "01---0", [1]),
+        # An unseen step inside a short visit stays unseen.
+        ([-480, -460, None, -460, -480], "00-00", []),
+        # A lone step seen inside 20 s of unseen ones is no short visit.
+        ([-480, -460, *[None] * 80, -480], "01" + "-" * 80 + "0", [1]),
+        # A visit at the track's start has no floor before it: a jump.
+        ([-460, -480, -480, -480], "1000", [1]),
     ],
 )
 def test_a_short_visit_to_another_floor_belongs_to_the_floor_around_it(
@@ -685,9 +734,45 @@ def test_the_replays_step_is_the_one_its_demos_tracks_were_parsed_at() -> None:
     assert one([row("pistol")], LOBBY, tracks=frame, track_steps={}).replay is None
     # The rules state the one step, and none when nothing was parsed or the
     # demos' steps differ.
-    assert _rules([], {"a": 0.5, "b": 0.5}).track_seconds == 0.5
-    assert _rules([], {}).track_seconds is None
-    assert _rules([], {"a": 0.5, "b": 0.25}).track_seconds is None
+    assert _rules([], [0.5, 0.5]).track_seconds == 0.5
+    assert _rules([], []).track_seconds is None
+    assert _rules([], [0.5, 0.25]).track_seconds is None
+
+
+@pytest.mark.parametrize("hz", [63.9, 64.2])
+def test_a_missing_step_stays_missing_whatever_the_tick_rate(hz: float) -> None:
+    """No row at step 200 (a tick the parser returned nobody at): the rows
+    after it keep their own steps. At 64.2 Hz the 9-decimal step is a hair
+    long, so rounding down would put step 201 on 200."""
+    ticks = round(hz / 4)
+    moments = [k * ticks / hz for k in range(400) if k != 200]
+    frame = _frame(_track_rows("a", OWN, "T", moments, dead_from=1e9))
+    replay = one(
+        [row("pistol")], LOBBY, tracks=frame, track_steps=_track_steps(frame)
+    ).replay
+    (track,) = replay.tracks
+    assert len(track.steps()) == 400
+    assert [k for k, p in enumerate(track.steps()) if p is None] == [200]
+
+
+def test_a_demos_step_is_one_value_over_its_rounds() -> None:
+    """Five rounds at 63.9 Hz: every gap is 16 ticks, so the step is one
+    value, 0.250391236 -- the gaps rounded, so a float's last digits do not
+    split them. A round's own gaps only: rounds of one moment have none."""
+    rows = [
+        {**r, "round_no": n, "round_raw": n}
+        for n in range(1, 6)
+        for r in _track_rows(
+            "a", OWN, "T", [k * 16 / 63.9 for k in range(40)], dead_from=1e9
+        )
+    ]
+    assert _track_steps(_frame(rows)) == {DEMO: 0.250391236}
+    lone = [
+        {**r, "round_no": n, "round_raw": n}
+        for n in range(1, 6)
+        for r in _track_rows("a", OWN, "T", [0.0])
+    ]
+    assert _track_steps(_frame(lone)) == {}
 
 
 @pytest.mark.parametrize("hz", [63.9, 64.2, 64.0, 128.0])
@@ -729,16 +814,54 @@ def test_a_demo_parsed_at_another_step_keeps_its_own(tmp_path: Path) -> None:
     assert report.short_report.track_seconds is None
 
 
-def test_the_rules_one_step_must_be_every_replays(tmp_path: Path) -> None:
-    """The report holds the rules' step to its replays, so render can state
-    it without checking: a rules step no replay steps at is refused."""
+def test_the_rules_state_the_replays_one_step_in_both_directions(
+    tmp_path: Path,
+) -> None:
+    """The report holds the rules' step to its shown replays, so render can
+    state it without checking: a step no replay steps at is refused, and so
+    is none while every replay steps at one."""
     _, report = _built(tmp_path, None)
     data = report.model_dump(mode="json")
     data["short_report"]["track_seconds"] = 0.5
-    with pytest.raises(ValueError, match="one track step"):
+    with pytest.raises(ValueError, match="rules state the track step 0.5"):
         Report.model_validate(data)
     data["short_report"]["track_seconds"] = None
-    Report.model_validate(data)
+    with pytest.raises(ValueError, match="rules state the track step None"):
+        Report.model_validate(data)
+
+
+def test_one_demos_replays_step_at_one_step(tmp_path: Path) -> None:
+    """Steps may differ between demos (the rules then state none), never
+    within one."""
+    _, report = _built(tmp_path, None)
+    data = report.model_dump(mode="json")
+    data["short_report"]["track_seconds"] = None
+    shown = [r for m in data["maps"] for r in m["short_rounds"] or []]
+    assert len(shown) > 1 and len({r["map_demo_id"] for r in shown}) == 1
+    shown[0]["replay"]["step_seconds"] = 0.125
+    with pytest.raises(ValueError, match="more than one step"):
+        Report.model_validate(data)
+
+
+def test_the_rules_step_is_the_shown_replays_not_every_demos(
+    tmp_path: Path,
+) -> None:
+    """Four demos of one map: the oldest has no shown round (three a block),
+    and its tracks step at 0.125 s. The rules state the shown replays' 0.25.
+    """
+    demos = {f"Nuke_vs_{c}": TEAM for c in "abcd"}
+    archive = build_archive(
+        tmp_path, demos, map_names={d: "de_nuke" for d in demos}
+    )
+    path = archive.parsed_table("Nuke_vs_d", "tracks")
+    pl.read_parquet(path).with_columns(pl.col("t_s") / 2).write_parquet(path)
+    aggregate_run(archive)
+    report = Report.model_validate_json(
+        archive.report_json(TEAM).read_text(encoding="utf-8")
+    )
+    shown = {r.map_demo_id for m in report.maps for r in m.short_rounds or []}
+    assert "Nuke_vs_d" not in shown and shown
+    assert report.short_report.track_seconds == 0.25
 
 
 def test_the_replay_draws_every_death_to_the_end_and_nothing_after_it() -> None:
@@ -758,6 +881,7 @@ def test_the_replay_draws_each_grenade_from_its_burst_to_its_expiry() -> None:
         + grenade(6, "smoke", 0.1, 0.9, "Ramp")  # no burst recorded
         + grenade(7, "incendiary", 0.1, 0.3, "Ramp")  # no expiry recorded
         + grenade(8, "smoke", 0.1, 0.3, "Ramp")  # bursts before freeze end
+        + grenade(9, "smoke", 0.1, 0.3, "Ramp")  # bursts on the end itself
     )
     bursts = [
         burst(1, 0.5, 22.5),  # its expiry clipped to the end
@@ -767,6 +891,7 @@ def test_the_replay_draws_each_grenade_from_its_burst_to_its_expiry() -> None:
         burst(5, 0.2, 0.2),
         burst(7, 0.3, None),  # burns to the end
         burst(8, -0.5, 0.5),
+        burst(9, END, None),
     ]
     s = one([row("pistol")], LOBBY, events=events, bursts=bursts, tracks=TRACKS_FRAME)
     assert s.replay is not None
@@ -777,6 +902,7 @@ def test_the_replay_draws_each_grenade_from_its_burst_to_its_expiry() -> None:
         ("he", "CT", 0.4, 0.4),
         ("incendiary", "T", 0.3, END),
         ("smoke", "T", 0.5, END),
+        ("smoke", "T", END, END),
     ]
 
 
@@ -825,6 +951,27 @@ def test_a_fire_no_burn_matched_is_in_neither_the_line_nor_the_picture(
     assert [u.count for u in s.utility if u.grenade_type == kind] == [1]
 
 
+@pytest.mark.parametrize(
+    "burst_at, drawn",
+    [
+        (11.0, True),  # burst before the picture's moment (12 s)
+        (13.0, False),  # thrown at 5 s, but burst only after the moment
+        (-0.5, False),  # a burst before the freeze end is no burst of it
+    ],
+)
+def test_the_pictures_smoke_is_drawn_from_its_burst_not_its_throw(
+    burst_at: float, drawn: bool
+) -> None:
+    s = one(
+        [row("pistol")],
+        LOBBY,
+        events=grenade(1, "smoke", 5.0, 30.0, "Ramp"),
+        bursts=[burst(1, burst_at, 30.0)],
+    )
+    assert s.moment_seconds == 12.0
+    assert [g.seconds for g in s.grenades] == ([burst_at] if drawn else [])
+
+
 def test_a_round_with_no_track_has_no_replay() -> None:
     assert one([row("pistol")], LOBBY).replay is None
 
@@ -854,15 +1001,33 @@ INVALID = {
     "a track longer than the round": lambda: ShortReplay(
         step_seconds=0.25,
         end_seconds=0.5,
+        step_count=3,
         tracks=[
             _track("1,1,1;" * 3 + "1,1,1", "0000", [])
         ],
         deaths=[],
         grenades=[],
     ),
+    "more steps than the round has": lambda: ShortReplay(
+        step_seconds=0.25,
+        end_seconds=0.5,
+        step_count=4,
+        tracks=[],
+        deaths=[],
+        grenades=[],
+    ),
+    "a track longer than its replay": lambda: ShortReplay(
+        step_seconds=0.25,
+        end_seconds=0.5,
+        step_count=2,
+        tracks=[_track("1,1,1;1,1,1;1,1,1", "000", [])],
+        deaths=[],
+        grenades=[],
+    ),
     "a death after the end": lambda: ShortReplay(
         step_seconds=0.25,
         end_seconds=0.5,
+        step_count=3,
         tracks=[],
         deaths=[ShortDeath(side="T", x=0, y=0, z=0, seconds=0.6)],
         grenades=[],
@@ -870,6 +1035,7 @@ INVALID = {
     "a grenade burning after the end": lambda: ShortReplay(
         step_seconds=0.25,
         end_seconds=0.5,
+        step_count=3,
         tracks=[],
         deaths=[],
         grenades=[
@@ -946,6 +1112,7 @@ def _js_track(k: int, seen, floor=lambda s: "0", y=None, **who) -> ReplayTrack:
 JS_REPLAY = ShortReplay(
     step_seconds=0.25,
     end_seconds=JS_END,
+    step_count=11,
     tracks=[
         # 0: the scouted team's runner, seen at every step to the end.
         _js_track(0, range(11), player_id="p-own"),
@@ -1046,16 +1213,24 @@ def _page(
     replay: ShortReplay | None = JS_REPLAY,
     maps: dict[str, str] | None = None,
     rules: dict[str, Any] | None = None,
+    steps: list[float] | None = None,
+    named: str = "p-own",
 ) -> str:
     """A rendered short report: the stage's own report, its rounds' replays
-    replaced by ``replay``, its rules updated by ``rules``, and one own
-    player named ``name``. With :data:`TWO_MAPS` the second map's image is
-    half as tall again."""
+    replaced by ``replay`` (stepping at ``steps[i]`` on map ``i`` when
+    given), its rules updated by ``rules``, and the own player ``named``
+    named ``name``. With :data:`TWO_MAPS` the second map's image is half as
+    tall again. The rules' track step follows the replays, as aggregate
+    states it, unless ``rules`` says otherwise."""
     _, report = _built(tmp_path, None, maps)
     data = report.model_dump(mode="json")
+    stepping = set(steps or ()) or ({replay.step_seconds} if replay else set())
+    data["short_report"]["track_seconds"] = (
+        next(iter(stepping)) if len(stepping) == 1 else None
+    )
     data["short_report"].update(rules or {})
-    data["team"]["roster"] = [{"player_id": "p-own", "display_name": name}]
-    for m in data["maps"]:
+    data["team"]["roster"] = [{"player_id": named, "display_name": name}]
+    for i, m in enumerate(data["maps"]):
         for r in m["short_rounds"] or []:
             r["replay"] = (
                 None
@@ -1064,6 +1239,8 @@ def _page(
                     replay.model_dump(mode="json"), len(m["picture"]["floors"])
                 )
             )
+            if r["replay"] is not None and steps:
+                r["replay"]["step_seconds"] = steps[i]
     report = Report.model_validate(data)
     images = {
         m.picture.image: _image(*IMAGE_SIZES[i]) for i, m in enumerate(report.maps)
@@ -1140,11 +1317,9 @@ def test_the_replay_legend_reads_its_numbers_from_the_report(
     they stand; with the demos' steps differing the legend says so."""
     page = _page(
         tmp_path,
-        rules={
-            "track_seconds": None,
-            "floor_dwell_seconds": 2.0,
-            "burst_seconds": 0.75,
-        },
+        maps=TWO_MAPS,
+        steps=[0.25, 0.125],
+        rules={"floor_dwell_seconds": 2.0, "burst_seconds": 0.75},
     )
     assert "sijainnit demon oman jäsennysaskeleen välein" in page
     assert "alle 2 s käynti" in page and "räjähdyskohdassa 0,75 s ajan" in page
@@ -1276,6 +1451,119 @@ def _on(blob: dict, dots: list, track: int) -> list | None:
     found = [d for d in dots if d[1] in rows]
     assert len(found) <= 1, found
     return found[0] if found else None
+
+
+def test_the_legend_prints_the_step_to_two_decimals(tmp_path: Path) -> None:
+    """A demo at 63.9 Hz steps 0.250391236 s: the legend says 0,25 s."""
+    step = 0.250391236
+    replay = JS_REPLAY.model_copy(update={"step_seconds": step})
+    page = _page(tmp_path, replay=ShortReplay.model_validate(replay.model_dump()))
+    assert "sijainnit 0,25 s välein" in page and "0,2503" not in page
+
+
+def test_the_replays_fire_is_not_the_size_of_a_dot(tmp_path: Path) -> None:
+    blob = _blob(_page(tmp_path))
+    assert blob["r"]["fire"] == REPLAY_FIRE_RADIUS != blob["r"]["dot"]
+    assert REPLAY_FIRE_RADIUS != DOT_RADIUS
+
+
+def test_a_replay_on_a_floor_its_picture_lacks_is_refused(tmp_path: Path) -> None:
+    _, report = _built(tmp_path, None)
+    data = report.model_dump(mode="json")
+    m = data["maps"][0]
+    assert len(m["picture"]["floors"]) == 2
+    track = m["short_rounds"][0]["replay"]["tracks"][0]
+    track["floors"] = "1" * len(track["floors"])
+    Report.model_validate(data)
+    track["floors"] = "2" * len(track["floors"])
+    with pytest.raises(ValueError, match="floor its picture does not have"):
+        Report.model_validate(data)
+
+
+#: A round for the clamp and the slide: a runner moving on both axes, and
+#: four players off each edge of Nuke's picture, every step seen.
+EDGES = ShortReplay(
+    step_seconds=0.25,
+    end_seconds=0.5,
+    step_count=3,
+    tracks=[
+        _track(
+            "0,0,50;100,-300,50;200,-600,50", "000", [], own=True,
+            player_id="p-own",
+        ),
+        _track("-100000,0,50;-100000,0,50;-100000,0,50", "000", [], own=True,
+               player_id="p-left"),
+        _track("100000,0,50;100000,0,50;100000,0,50", "000", [], own=True,
+               player_id="p-right"),
+        _track("0,100000,50;0,100000,50;0,100000,50", "000", [], own=True,
+               player_id="p-top"),
+        _track("0,-100000,50;0,-100000,50;0,-100000,50", "000", [], own=True,
+               player_id="p-bottom"),
+    ],
+    deaths=[],
+    grenades=[],
+)
+
+
+def test_a_step_slides_on_both_axes(tmp_path: Path) -> None:
+    page = _page(tmp_path / "archive", replay=EDGES)
+    blob = _blob(page)
+    ran = _run_js(tmp_path, "out.d = at(0, 0.125);", page)
+    tr = blob["rounds"][0]["p"][0][2]
+    mid = [(tr[0] + tr[2]) / 2, (tr[1] + tr[3]) / 2]
+    assert tr[1] != tr[3] and mid in ran["d"]
+
+
+def test_a_dot_off_any_edge_is_held_inside_it_and_named_there(
+    tmp_path: Path,
+) -> None:
+    """Each of four players off one edge of the 480 x 481 canvas is drawn
+    with his whole dot on it, and his name beside the dot drawn."""
+    page = _page(tmp_path / "archive", replay=EDGES, named="p-left", name="Vasen")
+    blob = _blob(page)
+    ran = _run_js(
+        tmp_path,
+        "replays[0].parts['.names'].checked = true; const log = seek(0, 0.25);"
+        "out.d = dots(log).map((g) => [g.x, g.y, g.r]);"
+        "out.t = log.filter((c) => c[0] === 'fillText')"
+        ".map((c) => [c[1], c[2], c[3]]);",
+        page,
+    )
+    raw = [p[2][2:4] for p in blob["rounds"][0]["p"][1:]]
+    left, right, top, bottom = raw
+    assert left[0] < 0 and right[0] > 480 and top[1] < 0 and bottom[1] > 481
+    held = {tuple(d) for d in ran["d"]}
+    assert (6, left[1], 6) in held and (474, right[1], 6) in held
+    assert (top[0], 6, 6) in held and (bottom[0], 475, 6) in held
+    assert ran["t"] == [["Vasen", 14, left[1] + 4]]
+
+
+def test_a_player_alive_at_an_on_grid_end_shows_on_the_last_frame(
+    tmp_path: Path,
+) -> None:
+    """At 63.9 Hz the step is 0.250391236 s, and an end tick on the grid,
+    ten steps in, is a hair past ten of them: the last step is drawn at the
+    round's end, not at ten steps, or the player vanished there."""
+    end = 10 * 16 / 63.9
+    replay = ShortReplay(
+        step_seconds=0.250391236,
+        end_seconds=end,
+        step_count=11,
+        tracks=[
+            _track(
+                ";".join(f"{100 * s},0,50" for s in range(11)), "0" * 11, [],
+                own=True, player_id="p-own",
+            )
+        ],
+        deaths=[],
+        grenades=[],
+    )
+    page = _page(tmp_path / "archive", replay=replay)
+    blob = _blob(page)
+    assert 10 * 0.250391236 < end
+    ran = _run_js(tmp_path, "out.d = at(0, D.rounds[0].e);", page)
+    tr = blob["rounds"][0]["p"][0][2]
+    assert ran["d"] == [tr[20:22]]
 
 
 def test_the_canvas_is_sized_by_its_own_maps_image(tmp_path: Path) -> None:

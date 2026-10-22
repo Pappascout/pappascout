@@ -685,6 +685,12 @@ BURST_EVENTS: dict[str, tuple[str | None, frozenset[str]]] = {
 #: Measured 2026-10-15 on two demos (183 burns): the burn is 0 or 1 tick
 #: after the trajectory's end, never more (``-1`` once). ``parse`` hashes
 #: this and :data:`BURST_EVENTS`, so a change reparses the archive.
+#:
+#: **Its second use:** a burst of one entity id recorded again within this
+#: many ticks is the same burst, one row (:func:`_one_burst_each`). Measured
+#: 2026-10-22 on the raw burst events of the archive's 16 distinct demos: 0
+#: such repeats, among them 1 307 ``inferno_startburn``; a forced re-parse
+#: of all 17 parsed demos left every ``bursts.parquet`` unchanged.
 BURST_MATCH_TICKS = 2
 
 #: The columns the ``player_hurt`` and ``player_death`` events must have. Both

@@ -538,12 +538,12 @@ def test_a_demo_parsed_before_the_replay_loses_only_its_replays(
     # The archive holds no demo to parse again: the line names both causes
     # and gives no command.
     assert result.stats["demos_without_replay"] == [
-        {"map_demo_id": "Nuke_vs_b", "command": None}
+        {"map_demo_id": "Nuke_vs_b", "cause": "no_tables", "command": None}
     ]
     text = _render_aggregate(result)
     assert "No replay" in text and "Nuke_vs_b" in text
     assert "parsed before the replay's tables" in text
-    assert "no track was parsed for the round" in text
+    assert "no track was parsed" not in text
     assert "cannot be parsed again" in text and "pappascout parse" not in text
     # With its demo in the archive, the command -- and no --force: the parse
     # hash already parses it again.
@@ -553,6 +553,26 @@ def test_a_demo_parsed_before_the_replay_loses_only_its_replays(
     text = _render_aggregate(run(archive))
     assert "Parse it again: uv run pappascout parse Nuke_vs_b" in text
     assert "--force" not in text
+
+
+def test_a_round_with_no_track_says_so_and_offers_no_command(tmp_path: Path) -> None:
+    """The replay's tables are there but hold no track for the shown rounds:
+    parsing again would not mend it, so the line gives no command, even
+    with the demo in the archive."""
+    archive = build_archive(tmp_path, {"Nuke_vs_b": TEAM})
+    empty = pl.DataFrame(schema=TRACKS)
+    empty.write_parquet(archive.parsed_table("Nuke_vs_b", "tracks"))
+    demo = archive.import_dir() / "Nuke_vs_b.dem"
+    demo.parent.mkdir(parents=True, exist_ok=True)
+    demo.write_bytes(b"demo")
+
+    result = run(archive)
+    assert result.stats["demos_without_replay"] == [
+        {"map_demo_id": "Nuke_vs_b", "cause": "no_track", "command": None}
+    ]
+    text = _render_aggregate(result)
+    assert "no track was parsed for those rounds" in text
+    assert "pappascout parse" not in text and "parsed before" not in text
 
 
 def test_no_usable_demo_is_an_error_that_names_the_reason(tmp_path: Path) -> None:

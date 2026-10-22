@@ -96,6 +96,18 @@ first part in table order takes a spot two parts claim; editing a source, a
 note, a neighbour count, a region's words, a comment or the order of the
 areas does not. A split's image is hashed since Story 5.1: it names the guide
 image the short report draws on (``MapReport.picture``).
+
+**The code this stage hashes is a named list, and no more** (Story 5.2,
+AD-1): the callout fields above and the source of
+``domain/short_report.py`` (:func:`_params_hash`) -- so **any** edit to that
+file re-runs the stage, a comment-only one too. All other code is
+unhashed, and a change there needs ``--force``: the rest of the domain, and
+the replay's floor rule above all (``MapPicture.floor_of``,
+``PictureFloor.holds``, ``z_inside`` in other modules). **A known hazard of
+that rule:** the replay's track floors are decided here and stored in
+``report.json``, while ``render`` decides a mark's floor live with the same
+``floor_of``; after a change to the floor rule without ``--force`` here, the
+two disagree until the stage is forced. It is recorded, not guarded.
 """
 
 from __future__ import annotations
@@ -172,9 +184,10 @@ from pappascout.domain.schemas import (
     Schema,
     validate,
 )
-from pappascout.domain.short_report import with_short_rounds
 from pappascout.domain import short_report as short_report_module
+from pappascout.domain.short_report import with_short_rounds
 from pappascout.errors import DemoUnavailable, PappascoutError
+from pappascout.render import source_digest
 from pappascout.stages import StageResult
 from pappascout.stages.discover import read_matches_index
 from pappascout.stages.parse import resolve_demo
@@ -1688,15 +1701,19 @@ def _read_replay_tables(
     number and loses only its replays -- never a replay with its grenades
     missing. The stage names such demos (``demos_without_replay``). A table
     that is present is held to its contract as every other table is."""
-    paths = [
-        archive.resolve(parsed_table(map_demo_id, table))
-        for table in ("tracks", "bursts")
-    ]
-    if not all(path.is_file() for path in paths):
+    if not _replay_tables_present(archive, map_demo_id):
         return pl.DataFrame(schema=TRACKS), pl.DataFrame(schema=BURSTS)
     return (
         _read_parsed(archive, map_demo_id, "tracks", TRACKS),
         _read_parsed(archive, map_demo_id, "bursts", BURSTS),
+    )
+
+
+def _replay_tables_present(archive: ArchivePaths, map_demo_id: str) -> bool:
+    """Both of the replay's tables are in the archive (Story 5.2)."""
+    return all(
+        archive.resolve(parsed_table(map_demo_id, table)).is_file()
+        for table in ("tracks", "bursts")
     )
 
 
@@ -1941,12 +1958,15 @@ def _params_hash(
     table as they are, and changing them cannot affect this stage without the
     parsing being run again -- and that already shows in the inputs' ids.
 
-    **The short report's source is in it** (Story 5.2, review round 2), as
-    ``render`` hashes ``render/short.py``: its rules are code constants, not
-    settings -- the picture's moment, ``REPLAY_BURST_SECONDS``,
+    **The short report's source is in it** (Story 5.2), digested as
+    ``render`` digests ``render/short.py``
+    (:func:`~pappascout.render.source_digest`): its rules are code constants,
+    not settings -- the picture's moment, ``REPLAY_BURST_SECONDS``,
     ``REPLAY_FLOOR_DWELL_SECONDS`` -- and a change to one must re-run the
-    stage. The text is read in universal-newline mode, so a CRLF and an LF
-    checkout hash alike.
+    stage. **Any** edit to that file re-runs it, a comment's too. No other
+    code is hashed (the module docstring's rule): the floor rule
+    (``MapPicture.floor_of``, ``PictureFloor.holds``, ``z_inside``) lives in
+    other modules, and a change there needs ``--force``.
     """
     return compute_params_hash(
         {
@@ -1955,9 +1975,7 @@ def _params_hash(
             },
             "league": {key: getattr(league, key) for key in HASHED_LEAGUE_KEYS},
             "aggregate": aggregate_settings.model_dump(mode="json"),
-            "short_report_source": Path(short_report_module.__file__).read_text(
-                encoding="utf-8"
-            ),
+            "short_report_sha256": source_digest(Path(short_report_module.__file__)),
             "callouts": {
                 map_name: {
                     area: entry.model_dump(mode="json", include=_HASHED_ENTRY)
@@ -2093,12 +2111,13 @@ def _stats(
 def _demos_without_replay(
     report: Report, archive: ArchivePaths
 ) -> list[dict[str, str | None]]:
-    """Story 5.2: the demos whose shown rounds have no replay, each with the
-    command that parses it again -- or ``None`` when the archive cannot find
-    its demo, and no command would work. From the report, so a skipped run
-    names them too. Two causes look alike here, and the output names both:
-    the demo was parsed before the replay's tables, or no track was parsed
-    for the round."""
+    """Story 5.2: the demos whose shown rounds have no replay, each with its
+    cause: ``"no_tables"`` (parsed before the replay's tables:
+    :func:`_replay_tables_present`) or ``"no_track"`` (the tables are there
+    but hold no track for the round). Only the first can be mended, so only
+    it has a command -- the one that parses the demo again, and ``None``
+    when the archive cannot find the demo. From the report and the files,
+    so a skipped run names them too."""
     demos = sorted(
         {
             r.map_demo_id
@@ -2107,13 +2126,18 @@ def _demos_without_replay(
             if r.replay is None
         }
     )
-    without = []
+    without: list[dict[str, str | None]] = []
     for demo in demos:
-        try:
-            resolve_demo(archive, demo)
-        except DemoUnavailable:
-            command = None
+        command = None
+        if _replay_tables_present(archive, demo):
+            cause = "no_track"
         else:
-            command = f"uv run pappascout parse {demo}"
-        without.append({"map_demo_id": demo, "command": command})
+            cause = "no_tables"
+            try:
+                resolve_demo(archive, demo)
+            except DemoUnavailable:
+                pass
+            else:
+                command = f"uv run pappascout parse {demo}"
+        without.append({"map_demo_id": demo, "cause": cause, "command": command})
     return without

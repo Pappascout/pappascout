@@ -553,7 +553,7 @@ __all__ = [
 #: and the gate refuses the old file before that reading can happen.
 #:
 #: **23.0.0 (Story 5.2): the replay -- new required fields, removed ones
-#: and a changed meaning, the 13.0.0 case.** Three fields are **required**
+#: and a changed meaning, the 13.0.0 case.** Four fields are **required**
 #: with no default, so a 22.0.0 file does not validate:
 #: :attr:`ShortRound.replay` (``None`` only for a round with no track),
 #: :attr:`ShortReportRules.track_seconds` (``None`` when no track was
@@ -3239,6 +3239,11 @@ class ShortReplay(_Node):
 
     step_seconds: float = Field(gt=0)
     end_seconds: float = Field(ge=0)
+    #: The round's steps; the last is the round's end tick, at
+    #: ``end_seconds`` and not at ``(step_count - 1) * step_seconds`` -- at a
+    #: tick rate that is not a whole number the two differ, and the replay
+    #: draws the last step at the round's end (review round 3).
+    step_count: int = Field(ge=1)
     tracks: list[ReplayTrack]
     deaths: list[ShortDeath]
     grenades: list[ReplayGrenade]
@@ -3247,12 +3252,15 @@ class ShortReplay(_Node):
     def _check_it_ends_at_the_round_end(self) -> ShortReplay:
         steps = int(-(-self.end_seconds // self.step_seconds)) + 1
         long = [
-            len(t.steps()) for t in self.tracks if len(t.steps()) > steps
+            len(t.steps())
+            for t in self.tracks
+            if len(t.steps()) > self.step_count
         ]
-        if long:
+        if self.step_count > steps or long:
             raise ValueError(
-                f"a track holds {max(long)} steps; the replay ends at "
-                f"{self.end_seconds} s, step {self.step_seconds} s ({steps})"
+                f"a replay of {self.step_count} steps, its tracks up to "
+                f"{max(long, default=0)}; it ends at {self.end_seconds} s, "
+                f"step {self.step_seconds} s ({steps} at most)"
             )
         late = [d.seconds for d in self.deaths if d.seconds > self.end_seconds]
         late += [
@@ -3449,11 +3457,12 @@ class ShortReportRules(_Node):
     before_death_seconds: float = Field(ge=0)
     sample_seconds: list[float]
     sample_interval_seconds: float | None
-    #: Story 5.2: the replay's step **as observed in the parsed tracks**
-    #: (each demo's commonest step between two of a round's track rows), not
-    #: the code's constant: the legend states what was parsed. ``None`` when
-    #: no track was parsed, or when the demos' steps differ -- as
-    #: ``sample_interval_seconds`` is for an uneven grid.
+    #: Story 5.2: the shown replays' step **as observed in the parsed
+    #: tracks** (each demo's commonest step between two of a round's track
+    #: rows), not the code's constant: the legend states what was parsed.
+    #: ``None`` when no round replays, or when the shown replays' steps
+    #: differ -- as ``sample_interval_seconds`` is for an uneven grid.
+    #: :class:`Report` holds it to the replays in both directions.
     track_seconds: float | None = Field(gt=0)
     #: Story 5.2: how long the replay shows an HE's or a flash's burst,
     #: whose effect the game records as instant.
@@ -4793,19 +4802,22 @@ class Report(_Node):
                     f"map {map_report.map_name}'s short report does not "
                     f"agree with the report's (built: {built})"
                 )
-        # Story 5.2: the rules' one track step is every replay's own, or the
-        # rules say none (the demos' steps differ).
-        step = self.short_report.track_seconds if built else None
-        steps = {
-            r.replay.step_seconds
-            for m in self.maps
-            for r in m.short_rounds or []
-            if r.replay is not None
-        }
-        if step is not None and steps - {step}:
+        # Story 5.2: one step per demo, and the rules state it exactly when
+        # every shown replay steps at one.
+        of_demo: dict[str, set[float]] = {}
+        for m in self.maps:
+            for r in m.short_rounds or []:
+                if r.replay is not None:
+                    of_demo.setdefault(r.map_demo_id, set()).add(r.replay.step_seconds)
+        mixed = sorted(demo for demo, steps in of_demo.items() if len(steps) > 1)
+        if mixed:
+            raise ValueError(f"a demo's replays step at more than one step: {mixed}")
+        steps = set().union(*of_demo.values())
+        stated = self.short_report.track_seconds if built else None
+        if stated != (next(iter(steps)) if len(steps) == 1 else None):
             raise ValueError(
-                f"the short report's rules state one track step ({step} s), but "
-                f"its replays step {sorted(steps)}"
+                f"the short report's rules state the track step {stated}, but "
+                f"its replays step at {sorted(steps)}"
             )
         return self
 

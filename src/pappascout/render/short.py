@@ -538,8 +538,9 @@ def _replay_data(
     ``p`` the tracks (side, own, ``[x, y, ...]`` with ``null`` gaps, the
     name's index in ``names`` or ``null``, the floor-change steps
     :attr:`~pappascout.domain.report.ReplayTrack.jumps`), ``k`` the deaths,
-    ``g`` the
-    grenades (side, :data:`REPLAY_GRENADE_CODE`, x, y, burst, expiry).
+    ``g`` the grenades (side, :data:`REPLAY_GRENADE_CODE`, x, y, burst,
+    expiry), ``d`` the step, ``e`` the end and ``s`` the step count: the
+    script draws the last step at ``e``, not at ``(s - 1) * d``.
     A scouted player's name is added to ``names`` once; a player with no
     name read has none (``render`` invents no substitute)."""
 
@@ -570,6 +571,7 @@ def _replay_data(
         "m": map_index,
         "d": replay.step_seconds,
         "e": replay.end_seconds,
+        "s": replay.step_count,
         "p": tracks,
         "k": [[d.side, *mark(d), d.seconds] for d in replay.deaths],
         "g": [
@@ -621,7 +623,7 @@ const r=D.rounds[+el.dataset.r],M=maps[r.m],img=M.i,cv=el.querySelector('canvas'
 c=cv.getContext('2d'),play=el.querySelector('.play'),
 bar=el.querySelector('input[type=range]'),clock=el.querySelector('.clock'),
 speed=el.querySelector('.speed'),names=el.querySelector('.names'),
-T=j=>Math.min(j*r.d,r.e);
+T=j=>j>=r.s-1?r.e:Math.min(j*r.d,r.e);
 let t=0,on=false,last=null,rate=1;bar.max=r.e;
 for(const p of r.p)p[4]=new Set(p[4]);
 cv.width=M.w*dpr;cv.height=M.h*dpr;c.setTransform(dpr,0,0,dpr,0,0);
@@ -810,7 +812,8 @@ def render_short_report(report: Report, images: Mapping[str, bytes]) -> str | No
                 REPLAY_LEGEND_FI.format(
                     step=REPLAY_STEP_PER_DEMO_FI
                     if rules.track_seconds is None
-                    else f"{seconds_label(rules.track_seconds)} s",
+                    # Two decimals: a step at 63.9 Hz is 0.250391 s.
+                    else f"{rules.track_seconds:.2f}".replace(".", ",") + " s",
                     dwell=seconds_label(rules.floor_dwell_seconds),
                     burst=seconds_label(rules.burst_seconds),
                     team=report.team.display_name,
