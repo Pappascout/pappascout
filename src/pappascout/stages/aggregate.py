@@ -173,9 +173,11 @@ from pappascout.domain.schemas import (
     validate,
 )
 from pappascout.domain.short_report import with_short_rounds
-from pappascout.errors import PappascoutError
+from pappascout.domain import short_report as short_report_module
+from pappascout.errors import DemoUnavailable, PappascoutError
 from pappascout.stages import StageResult
 from pappascout.stages.discover import read_matches_index
+from pappascout.stages.parse import resolve_demo
 
 __all__ = [
     "STAGE",
@@ -336,7 +338,7 @@ def run(
                     "rounds do not need to be aggregated again."
                 ),
                 duration_s=time.perf_counter() - started,
-                stats=_stats(ready, sources),
+                stats=_stats(ready, sources, archive),
             )
 
     report = _aggregate(
@@ -368,7 +370,7 @@ def run(
         outputs=(json_rel,),
         manifest_path=manifest_rel,
         duration_s=time.perf_counter() - started,
-        stats=_stats(report, sources),
+        stats=_stats(report, sources, archive),
     )
 
 
@@ -1938,6 +1940,13 @@ def _params_hash(
     ``[parse]`` is left out on purpose: the sample points are read from the
     table as they are, and changing them cannot affect this stage without the
     parsing being run again -- and that already shows in the inputs' ids.
+
+    **The short report's source is in it** (Story 5.2, review round 2), as
+    ``render`` hashes ``render/short.py``: its rules are code constants, not
+    settings -- the picture's moment, ``REPLAY_BURST_SECONDS``,
+    ``REPLAY_FLOOR_DWELL_SECONDS`` -- and a change to one must re-run the
+    stage. The text is read in universal-newline mode, so a CRLF and an LF
+    checkout hash alike.
     """
     return compute_params_hash(
         {
@@ -1946,6 +1955,9 @@ def _params_hash(
             },
             "league": {key: getattr(league, key) for key in HASHED_LEAGUE_KEYS},
             "aggregate": aggregate_settings.model_dump(mode="json"),
+            "short_report_source": Path(short_report_module.__file__).read_text(
+                encoding="utf-8"
+            ),
             "callouts": {
                 map_name: {
                     area: entry.model_dump(mode="json", include=_HASHED_ENTRY)
@@ -1979,8 +1991,11 @@ def _alive_at_max(anomaly: Anomaly) -> int | None:
     return None
 
 
-def _stats(report: Report, sources: TeamSources) -> dict[str, Any]:
-    """The figures ``cli`` shows the user."""
+def _stats(
+    report: Report, sources: TeamSources, archive: ArchivePaths
+) -> dict[str, Any]:
+    """The figures ``cli`` shows the user. ``archive`` only says whether a
+    demo with no replay can be parsed again (:func:`_demos_without_replay`)."""
     return {
         "team_key": report.team.key,
         "lineup_keys": list(report.team.lineup_keys),
@@ -2071,15 +2086,34 @@ def _stats(report: Report, sources: TeamSources) -> dict[str, Any]:
         "missing_demos": [
             {"match": m.match, "reason": m.reason} for m in report.missing_demos
         ],
-        # Story 5.2: the demos whose shown rounds have no replay -- parsed
-        # before the replay's tables, or with no track for the round. From
-        # the report, so a skipped run names them too.
-        "demos_without_replay": sorted(
-            {
-                r.map_demo_id
-                for m in report.maps
-                for r in m.short_rounds or []
-                if r.replay is None
-            }
-        ),
+        "demos_without_replay": _demos_without_replay(report, archive),
     }
+
+
+def _demos_without_replay(
+    report: Report, archive: ArchivePaths
+) -> list[dict[str, str | None]]:
+    """Story 5.2: the demos whose shown rounds have no replay, each with the
+    command that parses it again -- or ``None`` when the archive cannot find
+    its demo, and no command would work. From the report, so a skipped run
+    names them too. Two causes look alike here, and the output names both:
+    the demo was parsed before the replay's tables, or no track was parsed
+    for the round."""
+    demos = sorted(
+        {
+            r.map_demo_id
+            for m in report.maps
+            for r in m.short_rounds or []
+            if r.replay is None
+        }
+    )
+    without = []
+    for demo in demos:
+        try:
+            resolve_demo(archive, demo)
+        except DemoUnavailable:
+            command = None
+        else:
+            command = f"uv run pappascout parse {demo}"
+        without.append({"map_demo_id": demo, "command": command})
+    return without

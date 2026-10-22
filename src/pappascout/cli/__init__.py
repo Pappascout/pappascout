@@ -2980,12 +2980,20 @@ def _render_aggregate(result: StageResult) -> str:
             )
         )
 
-    for demo in stats.get("demos_without_replay") or ():
+    for entry in stats.get("demos_without_replay") or ():
+        command = entry.get("command")
         lines.append(
             _line(
                 "No replay",
-                f"{demo}: its short-report rounds have no replay (no tracks "
-                f"were parsed). Run: uv run pappascout parse {demo} --force",
+                f"{entry['map_demo_id']}: shown rounds without a replay -- the "
+                "demo was parsed before the replay's tables, or no track was "
+                "parsed for the round. "
+                + (
+                    f"Parse it again: {command}"
+                    if command
+                    else "Its demo is not in the archive, so it cannot be "
+                    "parsed again."
+                ),
             )
         )
 

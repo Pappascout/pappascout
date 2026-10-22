@@ -35,7 +35,8 @@
     "23.0.0": [
       "maps[].short_rounds[].replay",
       "short_report.track_seconds",
-      "short_report.burst_seconds"
+      "short_report.burst_seconds",
+      "short_report.floor_dwell_seconds"
     ]
   }
 }

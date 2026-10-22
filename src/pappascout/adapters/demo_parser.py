@@ -3303,9 +3303,12 @@ class Demoparser2Adapter:
         first. A trajectory gets one burst at most.
 
         **An expiry is its own burst's**: the first expiry of the burst's id
-        after it and **before the id's next burst**. The id is recycled, so
-        without the bound a smoke the game recorded no expiry for took a
-        later smoke's (10 smokes on the archive's 16 demos, 2026-10-15).
+        after it and **before the id's next burst**. A burst the game records
+        twice within :data:`BURST_MATCH_TICKS` is one burst
+        (:func:`_one_burst_each`), so its repeat cannot cut its own expiry.
+        The id is recycled, so without the bound a smoke the game recorded no
+        expiry for took a later smoke's (10 smokes on the archive's 16 demos,
+        2026-10-15).
 
         Returns:
             ``(the table, the bursts that matched no trajectory)``.
@@ -3323,7 +3326,9 @@ class Demoparser2Adapter:
                 for row in self._burst_event(parser, expiry_name, original_path):
                     expiries[row["entityid"]].append(row["tick"])
             fire = expiry_name == "inferno_expire"
-            burst_rows = self._burst_event(parser, name, original_path)
+            burst_rows = _one_burst_each(
+                self._burst_event(parser, name, original_path)
+            )
             bursts_of: dict[int, list[int]] = defaultdict(list)
             for row in burst_rows:
                 bursts_of[row["entityid"]].append(row["tick"])
@@ -3750,6 +3755,23 @@ def _as_polars(frame: Any, columns: Sequence[str]) -> pl.DataFrame:
     if isinstance(frame, pl.DataFrame):
         return frame.select(columns)
     return pl.from_pandas(frame[list(columns)])
+
+
+def _one_burst_each(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The burst rows with each repeat dropped: a row of an entity id within
+    :data:`BURST_MATCH_TICKS` of an earlier kept row of the same id is the
+    same burst recorded twice (Story 5.2, review round 2). Kept as it
+    stands, the repeat would count as a burst matching nothing, and as the
+    id's "next burst" it would cut the first one's expiry."""
+    kept: list[dict[str, Any]] = []
+    ticks_of: dict[int, list[int]] = defaultdict(list)
+    for row in rows:
+        ticks = ticks_of[row["entityid"]]
+        if any(abs(row["tick"] - t) <= BURST_MATCH_TICKS for t in ticks):
+            continue
+        ticks.append(row["tick"])
+        kept.append(row)
+    return kept
 
 
 def _thrower_id() -> pl.Expr:

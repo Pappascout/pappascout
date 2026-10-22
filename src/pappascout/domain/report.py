@@ -556,9 +556,10 @@ __all__ = [
 #: and a changed meaning, the 13.0.0 case.** Three fields are **required**
 #: with no default, so a 22.0.0 file does not validate:
 #: :attr:`ShortRound.replay` (``None`` only for a round with no track),
-#: :attr:`ShortReportRules.track_seconds` (``None`` only when no track was
-#: parsed) and :attr:`ShortReportRules.burst_seconds`;
-#: ``tests/data/schema_changes.json`` lists all three.
+#: :attr:`ShortReportRules.track_seconds` (``None`` when no track was
+#: parsed or the demos' steps differ), :attr:`ShortReportRules.burst_seconds`
+#: and :attr:`ShortReportRules.floor_dwell_seconds`;
+#: ``tests/data/schema_changes.json`` lists all four.
 #: :class:`ShortReportRules` drops ``fire_burn_seconds`` and
 #: ``fire_airburst_seconds``, which ``extra="forbid"`` refuses in an old
 #: file; and :class:`ShortGrenade` changes meaning -- its moment is the
@@ -3147,16 +3148,20 @@ class ReplayTrack(_Node):
     (the "nimet" toggle). The opponent stays nameless: the report is about
     the scouted team.
 
-    ``jumps`` are the steps that are on another floor of the picture than
-    the step before them (:attr:`MapPicture.floors`, Nuke's two): the
-    replay **snaps** to such a step instead of sliding across the picture.
-    ``aggregate`` marks them, so ``render`` does not decide what a floor
-    change is."""
+    ``floors`` is each step's floor of the picture (:attr:`MapPicture.floors`,
+    by index; Nuke has two), one character a step, ``-`` where the step is
+    unseen. ``aggregate`` decides it once (:meth:`MapPicture.floor_of`, with
+    the short report's dwell), and ``render`` projects each step on it and
+    never derives a floor from a height. ``jumps`` are the steps whose floor
+    differs from the seen step before them, where the replay **snaps**
+    instead of sliding across the picture; the model holds the two to each
+    other."""
 
     side: Side
     own: bool
     player_id: str | None
     points: str = Field(min_length=1)
+    floors: str = Field(min_length=1)
     jumps: list[int]
 
     @classmethod
@@ -3185,15 +3190,29 @@ class ReplayTrack(_Node):
                 "trailing steps where nobody is seen dropped"
             )
         steps = self.steps()
-        if self.jumps != sorted(set(self.jumps)) or any(
-            not 0 < j < len(steps) or steps[j] is None or steps[j - 1] is None
-            for j in self.jumps
+        if len(self.floors) != len(steps) or any(
+            (f == "-") != (s is None) or (f != "-" and not f.isdigit())
+            for f, s in zip(self.floors, steps)
         ):
             raise ValueError(
-                "a track's jumps are the ascending, distinct steps that follow "
-                "a seen step and are seen themselves"
+                "a track's floors are one digit a seen step and '-' an unseen one"
+            )
+        if self.jumps != self.floor_changes(self.floors):
+            raise ValueError(
+                "a track's jumps are exactly the steps whose floor differs from "
+                "the seen step before them"
             )
         return self
+
+    @staticmethod
+    def floor_changes(floors: str) -> list[int]:
+        """The steps of ``floors`` on another floor than the step before
+        them, both seen: the one definition of a jump."""
+        return [
+            j
+            for j in range(1, len(floors))
+            if "-" not in (floors[j - 1], floors[j]) and floors[j - 1] != floors[j]
+        ]
 
 
 class ReplayGrenade(ShortPosition):
@@ -3431,13 +3450,18 @@ class ShortReportRules(_Node):
     sample_seconds: list[float]
     sample_interval_seconds: float | None
     #: Story 5.2: the replay's step **as observed in the parsed tracks**
-    #: (the commonest step between two of a round's track rows), not the
-    #: code's constant: the legend states what was parsed. ``None`` when no
-    #: track was parsed (a demo parsed before Story 5.2).
+    #: (each demo's commonest step between two of a round's track rows), not
+    #: the code's constant: the legend states what was parsed. ``None`` when
+    #: no track was parsed, or when the demos' steps differ -- as
+    #: ``sample_interval_seconds`` is for an uneven grid.
     track_seconds: float | None = Field(gt=0)
     #: Story 5.2: how long the replay shows an HE's or a flash's burst,
     #: whose effect the game records as instant.
     burst_seconds: float = Field(gt=0)
+    #: Story 5.2: a visit to another floor shorter than this, with one floor
+    #: on both sides of it, is drawn on that floor (a player at the floors'
+    #: boundary would otherwise jump across the picture and back).
+    floor_dwell_seconds: float = Field(ge=0)
 
 
 class PictureFit(_Node):
@@ -3480,6 +3504,12 @@ class MapPicture(_Node):
 
     image: str = Field(min_length=1)
     floors: list[PictureFloor] = Field(min_length=1)
+
+    def floor_of(self, z: float) -> int:
+        """The index of the floor that holds height ``z``: the one owner of
+        that rule, for the picture's marks and the replay's tracks alike.
+        The floors tile every height (the validator below), so one does."""
+        return next(i for i, floor in enumerate(self.floors) if floor.holds(z))
 
     @model_validator(mode="after")
     def _check_the_floors_tile_the_heights(self) -> MapPicture:
@@ -3638,7 +3668,20 @@ class MapReport(_Node):
             )
         self._check_each_demo_is_listed_once()
         self._check_places()
+        self._check_replays_draw_on_the_picture()
         return self
+
+    def _check_replays_draw_on_the_picture(self) -> None:
+        """A replay's floors are this map's picture's (Story 5.2): a floor the
+        picture does not have would leave ``render`` nothing to project on."""
+        count = len(self.picture.floors) if self.picture is not None else 1
+        for short in self.short_rounds or []:
+            for track in short.replay.tracks if short.replay else []:
+                if any(f != "-" and int(f) >= count for f in track.floors):
+                    raise ValueError(
+                        f"a replay on {self.map_name} names a floor its picture "
+                        f"does not have ({count} floors)"
+                    )
 
     def _check_places(self) -> None:
         """The names :attr:`places` gives are one answer per area and per
@@ -4750,6 +4793,20 @@ class Report(_Node):
                     f"map {map_report.map_name}'s short report does not "
                     f"agree with the report's (built: {built})"
                 )
+        # Story 5.2: the rules' one track step is every replay's own, or the
+        # rules say none (the demos' steps differ).
+        step = self.short_report.track_seconds if built else None
+        steps = {
+            r.replay.step_seconds
+            for m in self.maps
+            for r in m.short_rounds or []
+            if r.replay is not None
+        }
+        if step is not None and steps - {step}:
+            raise ValueError(
+                f"the short report's rules state one track step ({step} s), but "
+                f"its replays step {sorted(steps)}"
+            )
         return self
 
     @model_validator(mode="after")

@@ -535,10 +535,24 @@ def test_a_demo_parsed_before_the_replay_loses_only_its_replays(
         for r in m.short_rounds or []
     }
     assert shown["Nuke_vs_b"] is None and shown["Ancient_vs_a"] is not None
-    assert result.stats["demos_without_replay"] == ["Nuke_vs_b"]
-    assert "No replay" in _render_aggregate(result) and "Nuke_vs_b" in (
-        _render_aggregate(result)
-    )
+    # The archive holds no demo to parse again: the line names both causes
+    # and gives no command.
+    assert result.stats["demos_without_replay"] == [
+        {"map_demo_id": "Nuke_vs_b", "command": None}
+    ]
+    text = _render_aggregate(result)
+    assert "No replay" in text and "Nuke_vs_b" in text
+    assert "parsed before the replay's tables" in text
+    assert "no track was parsed for the round" in text
+    assert "cannot be parsed again" in text and "pappascout parse" not in text
+    # With its demo in the archive, the command -- and no --force: the parse
+    # hash already parses it again.
+    demo = archive.import_dir() / "Nuke_vs_b.dem"
+    demo.parent.mkdir(parents=True, exist_ok=True)
+    demo.write_bytes(b"demo")
+    text = _render_aggregate(run(archive))
+    assert "Parse it again: uv run pappascout parse Nuke_vs_b" in text
+    assert "--force" not in text
 
 
 def test_no_usable_demo_is_an_error_that_names_the_reason(tmp_path: Path) -> None:
@@ -3353,6 +3367,31 @@ def test_a_name_that_is_not_a_string_is_printed_as_it_stands(
     numeric["teams"][1]["name"] = 123
     _write_index(archive, [numeric])
     assert _facts(archive)[_M1].opponent == "123"
+
+
+def test_the_short_reports_source_changes_the_params_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Story 5.2, review round 2: the short report's rules are code
+    constants (the burst time, the floor dwell), so the stage hashes the
+    module's source, as ``render`` hashes its own: an edit re-runs it."""
+    archive = build_archive(tmp_path, {"Nuke_vs_a": TEAM})
+    run(archive)
+    first = Manifest.read(archive.report_manifest(TEAM)).params_hash
+    source = Path(aggregate_stage.short_report_module.__file__)
+    edited = tmp_path / "short_report.py"
+    edited.write_text(
+        source.read_text(encoding="utf-8").replace(
+            "REPLAY_FLOOR_DWELL_SECONDS = 1.0", "REPLAY_FLOOR_DWELL_SECONDS = 2.0"
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        aggregate_stage, "short_report_module", type("M", (), {"__file__": str(edited)})
+    )
+    result = run(archive)
+    assert not result.skipped
+    assert Manifest.read(archive.report_manifest(TEAM)).params_hash != first
 
 
 def test_the_callout_table_changes_the_params_hash(

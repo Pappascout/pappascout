@@ -230,7 +230,7 @@ def build(
     bursts=(),
     tracks=NO_TRACKS,
     picture=None,
-    track_step=0.25,
+    track_steps=None,
 ) -> list[ShortRound]:
     return short_rounds_for(
         rows,
@@ -244,7 +244,11 @@ def build(
         tracks=tracks,
         bursts=list(bursts),
         picture=picture,
-        track_step=track_step,
+        track_steps=(
+            {r["map_demo_id"]: 0.25 for r in rows}
+            if track_steps is None
+            else track_steps
+        ),
     )
 
 
@@ -265,6 +269,7 @@ RULES = ShortReportRules(
     sample_interval_seconds=3.0,
     track_seconds=0.25,
     burst_seconds=0.5,
+    floor_dwell_seconds=1.0,
 )
 
 
@@ -1438,7 +1443,7 @@ def test_the_ct_line_names_by_callout_and_split_position(tmp_path: Path) -> None
 
 def test_the_rules_name_the_short_grenades() -> None:
     assert SHORT_GRENADES == ("smoke", "molotov", "incendiary")
-    assert _rules([], None).grenades == list(SHORT_GRENADES)
+    assert _rules([], {}).grenades == list(SHORT_GRENADES)
 
 
 def _two_splits(tmp_path: Path, second_image: str):

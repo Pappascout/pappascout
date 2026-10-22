@@ -74,10 +74,13 @@ kill's own moment and position, and every smoke, fire, HE and flash from its
 burst to its expiry, clipped to the end. The opponent's tracks, deaths and
 grenades are drawn as in the picture and never reach the line (the rule
 above); only the scouted team's tracks carry the ``player_id`` ``render``
-names them by. The step is the one the tracks were **observed** at
-(:func:`_track_step`), and each track marks the steps where it changes the
-picture's floor (:attr:`~pappascout.domain.report.ReplayTrack.jumps`), so
-``render`` snaps there and computes nothing.
+names them by. The step is the one **the demo's own** tracks were observed
+at (:func:`_track_steps`), and a row's step is the nearest one, so a demo
+whose tick rate is not a whole number indexes as one that is. Each track
+carries its steps' floors (:attr:`~pappascout.domain.report.ReplayTrack.floors`,
+decided by :meth:`~pappascout.domain.report.MapPicture.floor_of` with
+:data:`REPLAY_FLOOR_DWELL_SECONDS`) and the steps where the floor changes,
+so ``render`` projects and snaps on them and computes nothing.
 
 The line
 --------
@@ -188,6 +191,7 @@ __all__ = [
     "SHORT_GRENADES",
     "REPLAY_GRENADES",
     "REPLAY_BURST_SECONDS",
+    "REPLAY_FLOOR_DWELL_SECONDS",
     "BOMB_WIN_REASONS",
     "picture_moment",
     "map_picture",
@@ -218,6 +222,12 @@ REPLAY_GRENADES: tuple[str, ...] = get_args(ReplayGrenadeType)
 #: 2 of 2026-10-15: "briefly at their burst"). The game records their effect
 #: as instant, so this is a drawing rule, written into the report's rules.
 REPLAY_BURST_SECONDS = 0.5
+#: A visit to another floor of the picture shorter than this, with the same
+#: floor before and after it, belongs to that floor (the lead's decision 10
+#: of review round 2). Nuke's floors meet at z -470, where a player walks on
+#: the boundary: the review measured 25 such visits, each a jump of some
+#: 220 px across the picture and back.
+REPLAY_FLOOR_DWELL_SECONDS = 1.0
 #: The round win reasons (``ROUNDS.win_reason``) that say the bomb was
 #: planted, and how it ended. Measured 2026-10-14 over the archive's 724
 #: round rows: ``t_killed`` 278, ``ct_killed`` 270, ``bomb_exploded`` 90,
@@ -343,7 +353,7 @@ def short_rounds_for(
     tracks: pl.DataFrame,
     bursts: Sequence[Mapping[str, Any]],
     picture: MapPicture | None,
-    track_step: float | None,
+    track_steps: Mapping[str, float],
 ) -> list[ShortRound]:
     """One map's short rounds: per side (T, CT) and per
     :data:`SHORT_ROUND_TYPES` type, the :data:`SHORT_ROUNDS_PER_BLOCK`
@@ -365,10 +375,10 @@ def short_rounds_for(
             frame: a map's tracks are hundreds of thousands of rows, and only
             the shown rounds' are read.
         bursts: The map's ``BURSTS`` rows (Story 5.2).
-        picture: The map's picture, whose floors mark a track's floor
-            changes; ``None`` marks none.
-        track_step: The tracks' observed step (:func:`_track_step`);
-            ``None`` when no track was parsed, and then no round replays.
+        picture: The map's picture, whose floors a track's steps are on;
+            ``None`` puts every step on one floor.
+        track_steps: ``map_demo_id`` -> the demo's observed track step
+            (:func:`_track_steps`); a demo it does not name has no replay.
     """
     own = tuple(lineup_keys)
     own_set = set(own)
@@ -425,8 +435,8 @@ def short_rounds_for(
                     callouts,
                     burst_of,
                     tracks_by_round.get(key),
-                    picture.floors if picture is not None else (),
-                    track_step,
+                    picture,
+                    track_steps.get(key[0]),
                 )
                 for key in outcome
             )
@@ -448,7 +458,7 @@ def _short_round(
     callouts: MapCallouts | None,
     burst_of: Mapping[tuple[str, int], Mapping[str, Any]],
     round_tracks: pl.DataFrame | None,
-    floors: Sequence[PictureFloor],
+    picture: MapPicture | None,
     track_step: float | None,
 ) -> ShortRound:
     uncertain = _uncertain_callouts(callouts)
@@ -588,7 +598,7 @@ def _short_round(
             burst_of,
             key,
             own,
-            floors,
+            picture,
             track_step,
         ),
     )
@@ -601,18 +611,23 @@ def _replay(
     burst_of: Mapping[tuple[str, int], Mapping[str, Any]],
     key: RoundKey,
     own: set[str],
-    floors: Sequence[PictureFloor],
+    picture: MapPicture | None,
     step: float | None,
 ) -> ShortReplay | None:
     """The round's replay (the module's docstring), or ``None`` when no
     track was parsed for it. The end is the tracks' last step: ``parse``
-    makes the round's end tick that step."""
+    makes the round's end tick that step.
+
+    A moment's step is the **nearest** step (a demo at 63.9 Hz steps
+    0.2504 s, and a ceiling put 399 of 400 rows one step late), and never
+    one an earlier moment holds: the round's end tick, between two steps,
+    takes the next."""
     if round_tracks is None or round_tracks.is_empty() or step is None:
         return None
-
-    def floor(z: int) -> int | None:
-        return next((i for i, f in enumerate(floors) if f.holds(z)), None)
-
+    index: dict[float, int] = {}
+    last = -1
+    for moment in sorted(set(round_tracks["t_s"].to_list())):
+        last = index[moment] = max(round(moment / step), last + 1)
     end = float(round_tracks["t_s"].max())  # type: ignore[arg-type]
     tracks = []
     for (player, side, lineup), rows in sorted(
@@ -622,19 +637,17 @@ def _replay(
         key=lambda item: (str(item[0][1]), str(item[0][0])),
     ):
         points: list[tuple[int, int, int] | None] = [None] * (
-            int(-(-end // step)) + 1
+            last + 1
         )
         for t_s, x, y, z, alive in rows.select(
             "t_s", "x", "y", "z", "is_alive"
         ).iter_rows():
             if alive and _finite(x, y, z):
-                # The steps are exact multiples, so the ceiling is the step's
-                # own index; the round's end tick between two steps takes the
-                # next one.
-                points[int(-(-t_s // step))] = (round(x), round(y), round(z))
+                points[index[t_s]] = (round(x), round(y), round(z))
         encoded = ReplayTrack.encode(points)
         if not encoded:
             continue
+        floors = _floors(points[: len(encoded.split(";"))], picture, step)
         mine = lineup in own
         tracks.append(
             ReplayTrack(
@@ -642,11 +655,8 @@ def _replay(
                 own=mine,
                 player_id=str(player) if mine else None,
                 points=encoded,
-                jumps=[
-                    j
-                    for j, (a, b) in enumerate(zip(points, points[1:]), start=1)
-                    if a is not None and b is not None and floor(a[2]) != floor(b[2])
-                ],
+                floors=floors,
+                jumps=ReplayTrack.floor_changes(floors),
             )
         )
     replay_grenades = []
@@ -868,27 +878,75 @@ def _ct_line(
     )
 
 
-def _track_step(tracks: pl.DataFrame) -> float | None:
-    """The step the tracks were **parsed** at: the commonest gap between two
-    of a round's distinct track moments (a round's end tick, between two
-    steps, makes one shorter gap). ``None`` when no track was parsed. The
-    legend and the replay state this, not the code's constant, so a report
-    says what its archive holds."""
+def _floors(
+    points: Sequence[tuple[int, int, int] | None],
+    picture: MapPicture | None,
+    step: float,
+) -> str:
+    """Each step's floor (:attr:`~pappascout.domain.report.ReplayTrack.floors`):
+    :meth:`~pappascout.domain.report.MapPicture.floor_of` its height, then
+    every visit to another floor shorter than :data:`REPLAY_FLOOR_DWELL_SECONDS`
+    with the same floor before and after it put on that floor, until none
+    is left. A visit's length is from its first step to its last, plus one
+    step; the unseen steps inside it count."""
+    floors = [
+        None if p is None else (picture.floor_of(p[2]) if picture else 0)
+        for p in points
+    ]
+    while True:
+        runs: list[list[int]] = []  # [floor, first step, last step]
+        for i, floor in enumerate(floors):
+            if floor is None:
+                continue
+            if runs and runs[-1][0] == floor:
+                runs[-1][2] = i
+            else:
+                runs.append([floor, i, i])
+        short = next(
+            (
+                (before[0], visit)
+                for before, visit, after in zip(runs, runs[1:], runs[2:])
+                if before[0] == after[0]
+                and (visit[2] - visit[1] + 1) * step < REPLAY_FLOOR_DWELL_SECONDS
+            ),
+            None,
+        )
+        if short is None:
+            break
+        floor, (_, first, last) = short
+        for i in range(first, last + 1):
+            if floors[i] is not None:
+                floors[i] = floor
+    return "".join("-" if f is None else str(f) for f in floors)
+
+
+def _track_steps(tracks: pl.DataFrame) -> dict[str, float]:
+    """Each demo's step as its tracks were **parsed**: the commonest gap
+    between two of a round's distinct track moments, a tie going to the
+    longer gap (a round's end tick, between two steps, makes a shorter one).
+    A demo with no gap has no step. The legend and the replay state this,
+    not the code's constant, so a report says what its archive holds -- and
+    per demo, so a demo parsed at another step is its own."""
     gaps = (
         tracks.select("map_demo_id", "round_no", "t_s")
         .unique()
         .sort("map_demo_id", "round_no", "t_s")
-        .select(pl.col("t_s").diff().over("map_demo_id", "round_no").round(6))
-        .drop_nulls()
-        .filter(pl.col("t_s") > 0)
+        .with_columns(
+            pl.col("t_s").diff().over("map_demo_id", "round_no").round(9).alias("gap")
+        )
+        .drop_nulls("gap")
+        .group_by("map_demo_id", "gap")
+        .len()
+        .sort(["map_demo_id", "len", "gap"], descending=[False, True, True])
     )
-    if gaps.is_empty():
-        return None
-    return float(gaps["t_s"].mode().min())  # type: ignore[arg-type]
+    steps: dict[str, float] = {}
+    for demo, gap, _ in gaps.iter_rows():
+        steps.setdefault(str(demo), float(gap))
+    return steps
 
 
 def _rules(
-    ticks: Sequence[Mapping[str, Any]], track_step: float | None
+    ticks: Sequence[Mapping[str, Any]], track_steps: Mapping[str, float]
 ) -> ShortReportRules:
     grid = sorted(
         {
@@ -906,8 +964,13 @@ def _rules(
         before_death_seconds=PICTURE_BEFORE_DEATH_SECONDS,
         sample_seconds=grid,
         sample_interval_seconds=steps.pop() if len(steps) == 1 else None,
-        track_seconds=track_step,
+        track_seconds=(
+            next(iter(set(track_steps.values())))
+            if len(set(track_steps.values())) == 1
+            else None
+        ),
         burst_seconds=REPLAY_BURST_SECONDS,
+        floor_dwell_seconds=REPLAY_FLOOR_DWELL_SECONDS,
     )
 
 
@@ -945,7 +1008,7 @@ def with_short_rounds(
         )
     }
     maps = []
-    track_step = _track_step(tracks)
+    track_steps = _track_steps(tracks)
     for map_report in report.maps:
         demos = [entry.map_demo_id for entry in map_report.played_maps]
         of_map = {
@@ -969,7 +1032,7 @@ def with_short_rounds(
                         tracks=tracks.filter(pl.col("map_demo_id").is_in(demos)),
                         bursts=of_map["bursts"],
                         picture=picture,
-                        track_step=track_step,
+                        track_steps=track_steps,
                     ),
                     "picture": picture,
                 }
@@ -978,6 +1041,6 @@ def with_short_rounds(
     # Validated again as a whole: ``model_copy`` does not run the validators.
     return Report.model_validate(
         report.model_copy(
-            update={"maps": maps, "short_report": _rules(ticks, track_step)}
+            update={"maps": maps, "short_report": _rules(ticks, track_steps)}
         ).model_dump()
     )
