@@ -1063,8 +1063,8 @@ def test_a_junction_source_in_the_basis_form_names_the_basis_areas(key: str) -> 
     one of the structured forms (:data:`_FORMS`, and the guide picture's)
     names what the part's basis names, in the same form -- so a
     junction_source rewritten apart from its basis fails here. The basis
-    itself is held to the archive
-    (test_every_stated_junction_basis_is_what_the_archive_shows).
+    itself is held to the calibration set
+    (test_every_stated_junction_basis_is_what_the_set_shows).
 
     **Free prose is not checked**, by form: *"the whole <Area> was a junction
     before the split ..."* (a split never removes its area's junction),
@@ -1284,6 +1284,26 @@ _BANDED = {
 }
 
 
+def _majority(rows: pl.DataFrame) -> tuple[str, int]:
+    """The game area holding most of ``rows``, and how many it holds. **A tie
+    is a tie**: two areas holding the most give ``"a tie of A, B"``, never
+    one of them picked by the order ``group_by`` happens to return (Story
+    4.33: that order made a 3-3 level read as either area from run to run)."""
+    counts = rows.group_by("area").len().sort(["len", "area"], descending=[True, False])
+    n = counts["len"][0]
+    tied = counts.filter(pl.col("len") == n)["area"].to_list()
+    return (tied[0] if len(tied) == 1 else "a tie of " + ", ".join(tied)), n
+
+
+def test_a_tied_level_reads_as_a_tie() -> None:
+    """Dust2 short a's upper level on the 2026-10-23 team's demos: 3 and 3.
+    The tie is named, in a fixed order, whatever order the rows come in."""
+    rows = pl.DataFrame({"area": ["ExtendedA"] * 3 + ["BombsiteA"] * 3 + ["LongA"]})
+    assert _majority(rows) == ("a tie of BombsiteA, ExtendedA", 3)
+    assert _majority(rows.reverse()) == ("a tie of BombsiteA, ExtendedA", 3)
+    assert _majority(rows.head(4)) == ("ExtendedA", 3)
+
+
 @pytest.mark.archive
 @pytest.mark.parametrize("key", sorted(_PART_SPLITS))
 def test_every_height_band_passes_the_band_rule_at_its_largest_gap(
@@ -1402,7 +1422,7 @@ def test_every_height_band_passes_the_band_rule_at_its_largest_gap(
             ("upper", place.filter(pl.col("z") >= edge)),
             ("lower", place.filter(pl.col("z") < edge)),
         ):
-            top = rows.group_by("area").len().sort("len", descending=True).row(0)
+            top = _majority(rows)
             majority = top[0]
             for callout in parts[edge]:
                 statement = _band_statement(by_callout[callout].source, edge)
@@ -1424,8 +1444,8 @@ def test_every_height_band_passes_the_band_rule_at_its_largest_gap(
                     # Every band names the game area of both its levels,
                     # except where one area holds both and his words decide.
                     raise AssertionError((callout, f"names no {side} level"))
-        above = place.filter(pl.col("z") >= edge).group_by("area").len().sort("len")["area"][-1]
-        below = place.filter(pl.col("z") < edge).group_by("area").len().sort("len")["area"][-1]
+        above = _majority(place.filter(pl.col("z") >= edge))[0]
+        below = _majority(place.filter(pl.col("z") < edge))[0]
         if above == below:
             assert all(
                 "direction rests on his words" in by_callout[c].source
@@ -1448,7 +1468,7 @@ def test_every_height_band_passes_the_band_rule_at_its_largest_gap(
         found = []
         for low, high in zip(bounds, bounds[1:]):
             rows = place.filter((pl.col("z") >= low) & (pl.col("z") < high))
-            top = rows.group_by("area").len().sort("len", descending=True).row(0)
+            top = _majority(rows)
             found.append((top[0], top[1], rows.height))
         stated = re.search(r"The levels, bottom to top, are the game's (.*?); ", source)
         assert stated, callout
@@ -1693,7 +1713,7 @@ def test_an_asked_cell_moves_no_position_against_the_whole_cell() -> None:
 
 @pytest.mark.archive
 @pytest.mark.parametrize("key", sorted(_PART_SPLITS))
-def test_every_stated_junction_basis_is_what_the_archive_shows(key: str) -> None:
+def test_every_stated_junction_basis_is_what_the_set_shows(key: str) -> None:
     """The basis each source states, re-derived: *holds positions of A, B*
     is exactly the split areas whose positions the lookup gives the part;
     *its region lies in the game's X (n of the m live ticks)* is the most

@@ -1180,7 +1180,9 @@ RECORDED_DEMOS = tuple(
 #: and the table is a lookup and not a sentence in a docstring.
 LEGEND_RECORD_GROUP = ("1e1965abbc06133b", "de_nuke", "CT", "full")
 
-#: All eight demos in the archive.
+#: The eight demos the anomaly thresholds were calibrated on (the archive as
+#: it stood then). Not the calibration set (``conftest.CALIBRATION_SET``,
+#: Story 4.33), the seventeen the callout table's figures are measured on.
 CALIBRATION_DEMOS = (
     *ANCIENT_DEMOS,
     *NUKE_DEMOS,
@@ -3964,16 +3966,17 @@ def test_the_recorded_patterns_show_the_nuke_force_lobby_route() -> None:
 NEIGHBOUR_MIN_MOVES = 3
 
 
-def _derived_neighbours(root: Path) -> dict[str, dict[str, int]]:
+def _derived_neighbours(demos: list[Path]) -> dict[str, dict[str, int]]:
     """Per map, each area's distinct neighbours in the dense moves.
 
     ``saavutettavuus-mitattu-2026-09-26.md``'s method: living players, time
     sample points at most 3 s apart, every round and both sides, every
-    calibration-set demo of the map (``conftest.calibration_demos``); a change
-    of area is a move, counted both ways.
+    calibration-set demo of the map (``demos``, from
+    ``conftest.calibration_demos``); a change of area is a move, counted both
+    ways.
     """
     moves: dict[str, Counter] = defaultdict(Counter)
-    for demo in calibration_demos(root):
+    for demo in demos:
         map_name = pl.read_parquet(demo / "match.parquet")["map_name"][0]
         rows = (
             pl.read_parquet(demo / "ticks.parquet")
@@ -4002,20 +4005,19 @@ def _derived_neighbours(root: Path) -> dict[str, dict[str, int]]:
 
 
 @pytest.mark.archive
-def test_every_recorded_neighbour_count_is_the_archives_own() -> None:
-    """AD-13's derivation first, held to the archive: every entry's
+def test_every_recorded_neighbour_count_is_the_sets_own() -> None:
+    """AD-13's derivation first, held to the calibration set: every entry's
     ``neighbours`` in the callout table is re-derived, and the table covers
     exactly the areas the dense moves touch -- so an area misspelt in the
-    file has no moves and fails here, and so does an area the archive meets
+    file has no moves and fails here, and so does an area the set meets
     that the table forgot.
 
     It is an observation and not a rule: adding a demo to the calibration
     set changes these counts legitimately; the answer is to measure again and
     say so. Importing one does not: the archive is read through the set.
     """
-    root = require_parsed(*RECORDED_DEMOS)
+    derived = _derived_neighbours(calibration_demos())
     table = load_callouts(_real_settings().league.map_pool)
-    derived = _derived_neighbours(root)
     assert set(table) <= set(derived), sorted(set(table) - set(derived))
     for map_name, areas in table.items():
         recorded = {area: entry.neighbours for area, entry in areas.items()}
@@ -4063,7 +4065,7 @@ def _overlaps(one: Sequence[float], two: Sequence[float]) -> bool:
     )
 
 
-def _area_boxes(root: Path) -> dict[tuple[str, str], list[float]]:
+def _area_boxes(demos: list[Path]) -> dict[tuple[str, str], list[float]]:
     """Each claimed area's live ticks projected onto its map's guide image,
     as the 5th-95th percentile box ``[x0, y0, x1, y1]`` in image pixels.
 
@@ -4073,7 +4075,7 @@ def _area_boxes(root: Path) -> dict[tuple[str, str], list[float]]:
     """
     wanted = {(claim["map"], claim["area"]) for claim in GUIDE_FIT["claims"]}
     frames: dict[str, list[pl.DataFrame]] = defaultdict(list)
-    for demo in calibration_demos(root):
+    for demo in demos:
         map_name = pl.read_parquet(demo / "match.parquet")["map_name"][0]
         if map_name in GUIDE_FIT["maps"]:
             frames[map_name].append(
@@ -4100,7 +4102,7 @@ def _area_boxes(root: Path) -> dict[tuple[str, str], list[float]]:
 
 
 @pytest.mark.archive
-def test_every_coordinates_claim_holds_on_the_archive() -> None:
+def test_every_coordinates_claim_holds_on_the_set() -> None:
     """Every claim of ``tests/data/guide_fit.json`` re-derived: the area's
     projected ticks meet each label they must meet and miss each label they
     must miss. This is what makes ``measured`` in ``callouts.toml`` a
@@ -4115,8 +4117,7 @@ def test_every_coordinates_claim_holds_on_the_archive() -> None:
     the boxes, and the answer is to look at the picture again, not to redraw
     a label box until the test passes.
     """
-    root = require_parsed(*RECORDED_DEMOS)
-    boxes = _area_boxes(root)
+    boxes = _area_boxes(calibration_demos())
     for claim in GUIDE_FIT["claims"]:
         labels = GUIDE_FIT["maps"][claim["map"]]["labels"]
         box = boxes[(claim["map"], claim["area"])]

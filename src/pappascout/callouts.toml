@@ -127,7 +127,9 @@
 # loader has no list of the game's areas; a misspelt area is caught only by
 # ``-m archive`` (tests/test_calibration.py re-derives every entry's
 # neighbour count and requires the table to cover exactly the areas the
-# archive moves through).
+# archive moves through) -- checked on the calibration set, not on every
+# team scouted: an area a newly scouted team reaches that the set never did
+# is in no entry, and the report prints it under the game's name, flagged.
 #   callout         -- his callout for the area, compared ignoring case and
 #                      surrounding spaces. ABSENT means the place has no
 #                      callout: the report prints the game's name, flagged.
@@ -387,7 +389,12 @@
 #                      guide picture", and the tests hold the parts that take
 #                      the form, and their areas, to a closed set. POSITIONS,
 #                      in these clauses, ARE THE ARCHIVE'S LIVE TICKS, as the
-#                      tests count them: a part that names only deaths or
+#                      tests count them; and THE ARCHIVE, here and in every
+#                      "the archive" or "live ticks of the map" of this
+#                      header, IS THE CALIBRATION SET,
+#                      tests/data/calibration_set.json (Story 4.33): the
+#                      demos the figures were measured on, not whatever the
+#                      archive holds since. A part that names only deaths or
 #                      utility events of its split areas holds none (Inferno's
 #                      dark and longbox name a few). Each part's source ends
 #                      with the

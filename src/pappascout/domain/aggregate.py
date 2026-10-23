@@ -1422,8 +1422,10 @@ def record_for(rows: Sequence[Mapping[str, Any]]) -> RoundRecord:
 #: count wrong four stories running, and a docstring is exactly where a stale
 #: copy is least visible.
 #:
-#: The archive is seventeen demos, all parsed on the fourteen-point grid
-#: since Story 4.5 re-parsed it (re-measured 2026-09-25). Over all of them:
+#: The archive was seventeen demos, all parsed on the fourteen-point grid
+#: since Story 4.5 re-parsed it (re-measured 2026-09-25) -- the tests'
+#: calibration set, ``tests/data/calibration_set.json`` (Story 4.33; the four
+#: counts below re-measured on it 2026-10-24). Over all of them:
 #:
 #: * **4 735 time sample points**, of which **4 721 carry ten rows** -- one
 #:   per player of both teams, alive or dead -- and **fourteen carry nine**.
@@ -1442,9 +1444,9 @@ def record_for(rows: Sequence[Mapping[str, Any]]) -> RoundRecord:
 #:   the grid's -- the last point, 45 s, is on both grids.)
 #: * **2 513 death rows, none missing ``t_s``** (:func:`_route_deaths`).
 #:
-#: It is an observation and not a rule: importing a demo changes every
-#: number here legitimately, and the answer is then to measure again and say
-#: so in the commit.
+#: It is an observation and not a rule: adding a demo to the calibration
+#: set changes every number here legitimately, and the answer is then to
+#: measure again and say so in the commit.
 ROUTE_SAMPLING_MEASURED = "2026-09-25"
 
 

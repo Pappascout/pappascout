@@ -325,6 +325,17 @@ REQUIRED_PARSED_TABLES = (
 REPLAY_TABLES = ("tracks", "bursts")
 
 
+def missing_parsed_table(demo: Path) -> str | None:
+    """The first of :data:`REQUIRED_PARSED_TABLES` that ``demo`` (a
+    ``parsed/<map_demo_id>`` directory) lacks, or ``None`` when it has them
+    all. One check for :func:`require_parsed`, which skips on it, and
+    :func:`calibration_demos`, which fails on it."""
+    return next(
+        (n for n in REQUIRED_PARSED_TABLES if not (demo / f"{n}.parquet").is_file()),
+        None,
+    )
+
+
 def require_parsed(*map_demo_ids: str) -> Path:
     """Return the archive root, or skip the test if the demos are not parsed.
 
@@ -349,14 +360,14 @@ def require_parsed(*map_demo_ids: str) -> Path:
     if not ARCHIVE_ROOT.is_dir():  # pragma: no cover - depends on the machine
         pytest.skip(f"There is no archive on this machine: {ARCHIVE_ROOT}")
     for map_demo_id in map_demo_ids:
-        for name in REQUIRED_PARSED_TABLES:
+        name = missing_parsed_table(ARCHIVE_ROOT / "parsed" / map_demo_id)
+        if name is not None:  # pragma: no cover - depends on the machine
             table = ARCHIVE_ROOT / "parsed" / map_demo_id / f"{name}.parquet"
-            if not table.is_file():  # pragma: no cover - depends on the machine
-                pytest.skip(
-                    f"Demo {map_demo_id} has no {name}.parquet table in this "
-                    f"archive ({table}). Run: uv run pappascout parse "
-                    f"{map_demo_id}"
-                )
+            pytest.skip(
+                f"Demo {map_demo_id} has no {name}.parquet table in this "
+                f"archive ({table}). Run: uv run pappascout parse "
+                f"{map_demo_id}"
+            )
         # Classification is a stage of its own: a parsed demo without a
         # classification is no use to the aggregation, and the skip message
         # names a different command.
@@ -389,45 +400,94 @@ def require_replay(*map_demo_ids: str) -> Path:
     return root
 
 
+#: The file that names the calibration set.
+CALIBRATION_SET_FILE = Path(__file__).parent / "data" / "calibration_set.json"
+
+#: An id the set may list: a FACEIT map demo id (``1-<uuid>-<n>``, and the
+#: ``-1-1`` an imported copy carries) or an archive name of an imported demo.
+_CALIBRATION_ID = re.compile(r"1-[0-9a-f-]{36}(-\d+)+|[A-Za-z0-9][A-Za-z0-9_]*")
+
+
+def load_calibration_set(path: Path) -> tuple[str, ...]:
+    """The ``demos`` of a calibration-set file, refused unless they are a
+    non-empty list of unique ids of the archive's form.
+
+    Raises:
+        ValueError: Naming the file and what is wrong. Raised at import, so a
+            broken file stops the whole run instead of emptying the set.
+    """
+    demos = json.loads(path.read_text(encoding="utf-8")).get("demos")
+    if not isinstance(demos, list) or not demos:
+        raise ValueError(f"{path}: 'demos' must be a non-empty list of ids")
+    bad = [
+        d for d in demos if not (isinstance(d, str) and _CALIBRATION_ID.fullmatch(d))
+    ]
+    if bad:
+        raise ValueError(f"{path}: not a map demo id: {bad}")
+    twice = sorted({d for d in demos if demos.count(d) > 1})
+    if twice:
+        raise ValueError(f"{path}: listed more than once: {twice}")
+    return tuple(demos)
+
+
 #: The calibration set (Story 4.33): the map demos the archive tests read when
-#: they read "every demo of a map", from ``tests/data/calibration_set.json``.
+#: they read "every demo of a map", from :data:`CALIBRATION_SET_FILE`. Not
+#: :data:`test_calibration.CALIBRATION_DEMOS`, the eight demos the anomaly
+#: thresholds were calibrated on.
 #:
 #: **A list, not a directory listing.** The callout table's measured figures
 #: and the archive pins were taken on these demos; a glob over ``parsed/``
 #: moved them every time a team was scouted (2026-10-23: five demos of a new
 #: opponent turned 30 archive tests red). A demo joins the set only by a
-#: change of the file, and the pins it moves are re-measured in that commit.
-CALIBRATION_SET: tuple[str, ...] = tuple(
-    json.loads(
-        (Path(__file__).parent / "data" / "calibration_set.json").read_text(
-            encoding="utf-8"
-        )
-    )["demos"]
-)
+#: change of the file, and widening it means re-measuring every figure it
+#: moves **and** deciding every claim of kind it breaks -- his answer where
+#: the claim reads his words (``kalibrointijoukko-2026-10-23.md``).
+#:
+#: **What the set does not bound.** The archive tests that build a report go
+#: through ``stages.aggregate.collect_team``, which lists every
+#: ``classified/`` lineup to tell the teams apart and reads one lineups table
+#: of each: on 2026-10-23 that is one demo of the new team, so the archive
+#: tests read 18 demos, not 17. A new team's rounds stay out of the reports;
+#: re-scouting a recorded team does not -- its new demos join its report and
+#: move its pins.
+#:
+#: **One Nuke match is in it twice**: ``1-79f71e00-...-0`` and ``-1-1`` are the
+#: same demo (tables equal but for the id, the source file the same size).
+#: Recorded, not removed: without it Nuke's ``Admin`` has 4 neighbours, not
+#: the table's 5, so removing it is the set's first deliberate change.
+CALIBRATION_SET: tuple[str, ...] = load_calibration_set(CALIBRATION_SET_FILE)
 
 
-def calibration_demos(root: Path) -> list[Path]:
-    """Every calibration-set demo's ``parsed/`` directory under ``root``.
+def calibration_demos(root: Path | None = None) -> list[Path]:
+    """Every calibration-set demo's ``parsed/`` directory, in the file's order.
 
-    The one way a test enumerates the archive: ``test_isolation`` fails a
+    The one way a test enumerates the archive: ``test_isolation`` trips on a
     test module that reads the real archive and lists a directory itself.
 
-    **A missing demo fails, it does not skip.** ``root`` comes from
-    :func:`require_parsed`, so the archive is there; a listed demo gone from
-    it would otherwise shrink the set without a word, and every figure would
-    be re-measured on fewer demos.
+    ``root`` defaults to the real archive, skipping as :func:`require_parsed`
+    does when this machine has none. **Call it before any
+    :func:`require_parsed` with demo ids**, so a listed demo gone from the
+    archive fails the test instead of skipping it.
+
+    **A missing or partly parsed listed demo fails, it does not skip.** It
+    would otherwise shrink the set without a word, and every figure would be
+    re-measured on fewer demos.
     """
+    root = require_parsed() if root is None else root
     demos = [root / "parsed" / demo for demo in CALIBRATION_SET]
     for demo in demos:
-        for name in REQUIRED_PARSED_TABLES:
-            if not (demo / f"{name}.parquet").is_file():
-                pytest.fail(
-                    f"The calibration set's demo {demo.name} has no "
-                    f"{name}.parquet in this archive ({demo}). Parse it "
-                    f"again (uv run pappascout parse {demo.name}), or take "
-                    "it out of tests/data/calibration_set.json and "
-                    "re-measure what that moves."
-                )
+        if not demo.is_dir():
+            pytest.fail(
+                f"The calibration set's demo {demo.name} is not in the archive "
+                f"({demo}). Restore or parse it, or take it out of "
+                f"{CALIBRATION_SET_FILE.name} and re-measure what that moves."
+            )
+        name = missing_parsed_table(demo)
+        if name is not None:
+            pytest.fail(
+                f"The calibration set's demo {demo.name} has no {name}.parquet "
+                f"({demo}). Parse it again: uv run pappascout parse {demo.name}"
+            )
     return demos
 
 
