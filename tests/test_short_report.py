@@ -54,7 +54,7 @@ from pappascout.domain.report import (
     ShortWay,
     SideReport,
 )
-from pappascout.domain.report import ROUTE_PATTERN_ROUND_TYPES
+from pappascout.domain.report import PATTERN_MIN_ROUNDS, ROUTE_PATTERN_ROUND_TYPES
 from pappascout.domain.schemas import BURSTS, TRACKS
 from pappascout.domain.short_report import (
     SHORT_GRENADES,
@@ -67,18 +67,30 @@ from pappascout.domain.short_report import (
 from pappascout.errors import PappascoutError
 from pappascout.render import short_format_digest
 from pappascout.render import view as view_module
+from pappascout.render.view import GRENADE_TYPE_FI
 from pappascout.render.short import (
     _REPLAY_JS,
     BLOCK_FI,
+    CROSS_EDGE,
+    CROSS_EDGE_WIDTH,
     CROSS_RADIUS,
+    CROSS_WIDTH,
     DETAILS_FI,
     DIRECT_FI,
     DOT_RADIUS,
     FIRE_FILL,
     FLASH_FILL,
     FLASH_RADIUS,
+    FLASH_RIM,
+    GRENADE_RIM_WIDTH,
     HE_RADIUS,
-    REPLAY_FIRE_RADIUS,
+    HE_WIDTH,
+    OPPONENT_DOT_RADIUS,
+    OPPONENT_RIM,
+    OPPONENT_RIM_WIDTH,
+    OWN_RIM,
+    OWN_RIM_WIDTH,
+    FIRE_RADIUS,
     SMOKE_FILL,
     SMOKE_RADIUS,
     SUMMARY_PATTERNS,
@@ -847,10 +859,12 @@ def test_smokes_and_fires_are_filled_and_rimmed_in_the_throwers_colour() -> None
     ]))
     smoke = image.getpixel((240, 336))
     assert 60 < smoke[0] < 200 and abs(smoke[0] - smoke[2]) < 30
-    assert _near(image.getpixel((432, 336)), (249, 115, 22))
-    # The rims: 13 px and 6 px out from the centres, in the side's colour.
-    assert _blue(image.getpixel((240 + 12, 336)))
-    assert _red(image.getpixel((432 + 5, 336)))
+    # The fill over the black test image: the fire's colour at its alpha.
+    fire = tuple(round(c * FIRE_FILL[3] / 255) for c in FIRE_FILL[:3])
+    assert _near(image.getpixel((432, 336)), fire)
+    # The rims, one pixel inside each radius, in the side's colour.
+    assert _blue(image.getpixel((240 + SMOKE_RADIUS - 1, 336)))
+    assert _red(image.getpixel((432 + FIRE_RADIUS - 1, 336)))
 
 
 # -- The model refuses what it cannot vouch for (M01-M16) -------------------------
@@ -1721,6 +1735,9 @@ def _summary_of(
     ]
 
 
+#: The thin line's words: the model's rule, never "no common route".
+NONE = "Toistuvaa reittiä yhtä paikkaa pidemmälle ei löytynyt"
+
 FORCE = [("d1", 5, 4), ("d2", 3, 3), ("d3", 7, 4), ("d3", 9, 4)]
 
 
@@ -1743,10 +1760,10 @@ def test_the_summary_reads_count_first_one_route_per_line() -> None:
         ],
     )
     head, items = _summary_of(block)
-    assert head == "T-forcet: 7 kierrosta 4 kartasta"
+    assert head == "T FORCE TAKUT: 7 kierrosta 4 kartasta"
     assert items == [
-        "4/7 kierroksella: Lobby, jopa 4 pelaajaa yhdessä — 3/4 kartassa, "
-        "myös uusimmassa",
+        "4/7 kierroksella: Lobby, yleensä 4 pelaajaa — 3/4 kartassa, uusin "
+        "mukana",
         "3/7 kierroksella: Lobby -> Squeaky, 1 pelaaja jää sinne — 3/4 "
         "kartassa, ei uusimmassa",
     ]
@@ -1793,9 +1810,9 @@ def test_the_summary_cuts_at_three_routes_and_says_where_the_rest_are() -> None:
     ]
     _, items = _summary_of(_block("full", 9, 3, patterns))
     assert len(items) == SUMMARY_PATTERNS + 1 == 4
-    assert items[-1] == "lisää reittejä pitkässä raportissa"
+    assert items[-1] == "Lisää reittejä pitkässä raportissa."
     _, items = _summary_of(_block("full", 9, 3, patterns[:3]))
-    assert len(items) == 3 and "lisää" not in items[-1]
+    assert len(items) == 3 and "Lisää" not in items[-1]
 
 
 def test_the_area_level_speaks_only_where_the_fine_level_prints_nothing() -> None:
@@ -1810,12 +1827,14 @@ def test_the_area_level_speaks_only_where_the_fine_level_prints_nothing() -> Non
 @pytest.mark.parametrize(
     ("round_type", "rounds", "maps", "line"),
     [
-        ("half", 1, 1, "yksi kierros ei kerro toistoa"),
-        ("force", 3, 2, "ei samaa reittiä kaikilla 3 kierroksella"),
-        ("force", 4, 2, "ei samaa reittiä vähintään 3 kierroksella"),
-        # The pistol filters nothing; the model's floor of two rounds speaks.
-        ("pistol", 2, 2, "ei samaa reittiä kaikilla 2 kierroksella"),
-        ("pistol", 4, 4, "ei samaa reittiä vähintään 2 kierroksella"),
+        ("half", 1, 1, "Yksi kierros ei kerro toistoa."),
+        ("force", 3, 2, f"{NONE} (vaaditaan kaikilla 3 kierroksella)."),
+        ("force", 4, 2, f"{NONE} (vaaditaan vähintään 3 kierroksella)."),
+        # The pistol filters nothing; the model's floor speaks.
+        ("pistol", PATTERN_MIN_ROUNDS, PATTERN_MIN_ROUNDS,
+         f"{NONE} (vaaditaan kaikilla {PATTERN_MIN_ROUNDS} kierroksella)."),
+        ("pistol", 4, 4,
+         f"{NONE} (vaaditaan vähintään {PATTERN_MIN_ROUNDS} kierroksella)."),
     ],
 )
 def test_a_block_with_no_printed_route_says_why(
@@ -1835,20 +1854,24 @@ def test_a_two_round_block_keeps_its_route_and_is_marked_small() -> None:
         "eco", 2, 1, [_pattern(("Hell",), [("d1", 1, 3), ("d1", 2, 3)])]
     )
     head, items = _summary_of(block)
-    assert head == "T-ecot: 2 kierrosta 1 kartasta — pieni otanta"
-    assert items == ["2/2 kierroksella: Hell, 3 pelaajaa yhdessä — myös uusimmassa"]
+    assert head == "T ECO TAKUT: 2 kierrosta 1 kartasta — pieni otanta"
+    assert items == ["2/2 kierroksella: Hell, 3 pelaajaa — uusin mukana"]
     head, _ = _summary_of(_block("eco", 7, 3, small=False))
     assert "pieni otanta" not in head
 
 
 def test_the_pistol_head_says_one_round_from_each_map() -> None:
     head, _ = _summary_of(_block("pistol", 4, 4), side="CT")
-    assert head == "CT-pistoolit: 4 kierrosta, 1 joka pelatusta kartasta (4 karttaa)"
+    assert head == "CT PISTOOLI: 4 kierrosta, 1 joka pelatusta kartasta (4 karttaa)"
     head, _ = _summary_of(_block("pistol", 1, 1))
-    assert head == "T-pistoolit: 1 kierros 1 kartasta — pieni otanta"
+    assert head == "T PISTOOLI: 1 kierros 1 kartasta — pieni otanta"
     # More pistols than maps (overtime's own): then said as counted.
     head, _ = _summary_of(_block("pistol", 5, 4))
-    assert head == "T-pistoolit: 5 kierrosta 4 kartasta"
+    assert head == "T PISTOOLI: 5 kierrosta 4 kartasta"
+    # Only the pistol is one per map: a force block whose rounds are its maps
+    # is not (the guard on the type, review round 1's decision 31).
+    head, _ = _summary_of(_block("force", 4, 4))
+    assert head == "T FORCE TAKUT: 4 kierrosta 4 kartasta"
 
 
 def test_the_map_fraction_is_left_out_when_it_is_the_round_fraction() -> None:
@@ -1857,7 +1880,7 @@ def test_the_map_fraction_is_left_out_when_it_is_the_round_fraction() -> None:
     fraction at all (``_block_states_matches``)."""
     pistol = [("d1", 1, 4), ("d2", 1, 4), ("d3", 1, 4)]
     _, (item,) = _summary_of(_block("pistol", 4, 4, [_pattern(("Lobby",), pistol)]))
-    assert item == "3/4 kierroksella: Lobby, 4 pelaajaa yhdessä — myös uusimmassa"
+    assert item == "3/4 kierroksella: Lobby, 4 pelaajaa — uusin mukana"
     one_map = [("d1", 1, 2), ("d1", 2, 2), ("d1", 3, 2)]
     _, (item,) = _summary_of(_block("full", 7, 1, [_pattern(("Lobby",), one_map)]))
     assert "kartassa" not in item
@@ -1866,7 +1889,7 @@ def test_the_map_fraction_is_left_out_when_it_is_the_round_fraction() -> None:
 @pytest.mark.parametrize(
     ("recency", "newest", "mark"),
     [
-        (True, True, " — myös uusimmassa"),
+        (True, True, " — uusin mukana"),
         (True, False, " — ei uusimmassa"),
         (True, None, ""),  # the order is not known
         (False, True, ""),  # a map of one match states no mark
@@ -1879,7 +1902,7 @@ def test_the_recency_mark_is_shown_only_where_the_map_states_one(
         ("Lobby",), [("d1", 1, 2), ("d1", 2, 2), ("d1", 3, 2)], newest=newest
     )
     _, (item,) = _summary_of(_block("full", 7, 1, [pattern]), recency=recency)
-    assert item == "3/7 kierroksella: Lobby, 2 pelaajaa yhdessä" + mark
+    assert item == "3/7 kierroksella: Lobby, 2 pelaajaa" + mark
 
 
 def test_the_map_section_takes_the_recency_rule_from_the_map() -> None:
@@ -1899,8 +1922,8 @@ def test_the_map_section_takes_the_recency_rule_from_the_map() -> None:
             sides=[SideReport.model_construct(side="T", round_types=[block])],
         )
         text = "\n".join(_map_section(m, {}, RULES, _collected(), {}, 3))
-        assert ("myös uusimmassa" in text) is marked
-        assert "<div class='head'>T-täysostot: 7 kierrosta 2 kartasta</div>" in text
+        assert ("uusin mukana" in text) is marked
+        assert "<div class='head'>T DEFAULT: 7 kierrosta 2 kartasta</div>" in text
 
 
 # -- Story 5.3: the T line names its parts (decision 9) ----------------------------
@@ -1948,14 +1971,17 @@ def test_the_t_line_names_the_site_its_players_and_the_others() -> None:
     )
     assert _line(s) == (
         "A-sitelle 36 s, 3 pelaajaa: 2 Hut kautta · 1 suoraan (1 kuoli). "
-        "Muut: 2 Lobby -> Ramp · 1 Outside (viimeksi nähty siellä). "
+        "Muut: 2 Lobby -> Ramp · 1 Outside (viimeksi nähty siellä 45 s "
+        "mennessä). "
         "Savu: Garage."
     )
 
 
 def test_a_one_place_player_is_said_to_be_last_seen_there() -> None:
-    """A player seen at one place only went nowhere the line can show: the
-    place is where he was last seen, said so, never read as a way."""
+    """A player whose first junction is the last place he was seen alive
+    -- seen at one place only, or back where he started (X -> Y -> X) --
+    went nowhere the line can show: the place is where he was last seen by
+    the last sample point, said so, never read as a way."""
     s = short(
         groups=[
             ShortGroup(players=1, start=place("Lobby"), end=None, died=False),
@@ -1966,8 +1992,8 @@ def test_a_one_place_player_is_said_to_be_last_seen_there() -> None:
         ]
     )
     assert _line(s) == (
-        "Ei sitellä 45 s mennessä. Pelaajat: 1 Lobby (viimeksi nähty siellä) "
-        "· 1 Lobby -> kuoli Lobby · 1 kuoli Mid."
+        "Ei sitellä 45 s mennessä. Pelaajat: 1 Lobby (viimeksi nähty siellä "
+        "45 s mennessä) · 1 Lobby -> kuoli Lobby · 1 kuoli Mid."
     )
 
 
@@ -1975,9 +2001,10 @@ def test_a_one_place_player_is_said_to_be_last_seen_there() -> None:
 
 
 def test_the_legend_draws_the_replays_symbols_with_the_replays_constants() -> None:
-    """Each symbol is drawn from the constants the replay draws with: the
-    radii, fills and rims of ``_REPLAY_JS`` (an opponent's dot one smaller
-    with a dark rim, the team's white-rimmed)."""
+    """Decisions 14 and 25 of review round 1: each symbol is drawn with the
+    names the replay's script reads from its JSON; the scouted team and the
+    opponent are each drawn in both side colours, the opponent with the
+    dark rim and the smaller dot."""
     legend = _legend(RULES, undated=False, team="Tiimi <x>", step=None)
     keys = {
         words: svg
@@ -1986,26 +2013,265 @@ def test_the_legend_draws_the_replays_symbols_with_the_replays_constants() -> No
         )
     }
     red, blue = _rgb(SIDE_COLOUR["T"]), _rgb(SIDE_COLOUR["CT"])
+
+    def ring(fill, rim, width, r):
+        return f"r='{r}' fill='{fill}' stroke='{rim}' stroke-width='{width}'"
+
     q = CROSS_RADIUS
     expected = {
-        "T": f"r='{DOT_RADIUS - 1}' fill='{red}' stroke='#111' stroke-width='1.5'",
-        "CT": f"r='{DOT_RADIUS - 1}' fill='{blue}' stroke='#111' "
-        "stroke-width='1.5'",
-        "Tiimi &lt;x&gt; (toistossa)": f"r='{DOT_RADIUS}' fill='{red}' "
-        "stroke='#fff' stroke-width='2'",
-        "kuollut": f"M{15 - q} {15 - q}L{15 + q} {15 + q}",
-        "savu": f"r='{SMOKE_RADIUS}' fill='{_rgb(SMOKE_FILL)}'",
-        "tuli": f"r='{REPLAY_FIRE_RADIUS}' fill='{_rgb(FIRE_FILL)}'",
-        "flash": f"r='{FLASH_RADIUS}' fill='{_rgb(FLASH_FILL)}' stroke='#fff'",
-        "HE": f"r='{HE_RADIUS}' fill='none' stroke='{_rgb(FIRE_FILL[:3])}' "
-        "stroke-width='3'",
+        "T": [ring(red, "none", 0, DOT_RADIUS)],
+        "CT": [ring(blue, "none", 0, DOT_RADIUS)],
+        "Tiimi &lt;x&gt; (toistossa)": [
+            ring(red, OWN_RIM, OWN_RIM_WIDTH, DOT_RADIUS),
+            ring(blue, OWN_RIM, OWN_RIM_WIDTH, DOT_RADIUS),
+        ],
+        "vastustaja (toistossa)": [
+            ring(red, OPPONENT_RIM, OPPONENT_RIM_WIDTH, OPPONENT_DOT_RADIUS),
+            ring(blue, OPPONENT_RIM, OPPONENT_RIM_WIDTH, OPPONENT_DOT_RADIUS),
+        ],
+        "kuollut": [
+            f"M{15 - q} {15 - q}L{15 + q} {15 + q}",
+            f"stroke='{CROSS_EDGE}' stroke-width='{CROSS_EDGE_WIDTH}'",
+            f"stroke='{red}' stroke-width='{CROSS_WIDTH}'",
+        ],
+        GRENADE_TYPE_FI["smoke"]: [
+            ring(_rgb(SMOKE_FILL), red, GRENADE_RIM_WIDTH, SMOKE_RADIUS)
+        ],
+        f"{GRENADE_TYPE_FI['molotov']} / {GRENADE_TYPE_FI['incendiary']}": [
+            ring(_rgb(FIRE_FILL), red, GRENADE_RIM_WIDTH, FIRE_RADIUS)
+        ],
+        GRENADE_TYPE_FI["flashbang"]: [
+            ring(_rgb(FLASH_FILL), FLASH_RIM, GRENADE_RIM_WIDTH, FLASH_RADIUS)
+        ],
+        GRENADE_TYPE_FI["he"]: [
+            ring("none", _rgb(FIRE_FILL[:3]), HE_WIDTH, HE_RADIUS)
+        ],
     }
     assert list(keys) == list(expected)
-    for words, fragment in expected.items():
-        assert fragment in keys[words], words
-    # The rims the legend draws are the replay's own.
-    assert "R=D.r.dot-(o?0:1)" in _REPLAY_JS
-    assert "o?'#fff':'#111',o?2:1.5" in _REPLAY_JS
+    for words, fragments in expected.items():
+        for fragment in fragments:
+            assert fragment in keys[words], (words, fragment)
+
+
+def test_the_replay_and_the_picture_draw_with_the_legends_names() -> None:
+    """Decision 14: the script reads every rim, width and the opponent's
+    radius from its JSON (the names the legend draws with), and holds no
+    literal of its own; the still picture rims a dot with the same name."""
+    for literal in ("o?'#fff':'#111'", "o?2:1.5", "dot-(o?0:1)",
+                    "[5,'#000']", "D.he,3)", "'#fff',2)"):
+        assert literal not in _REPLAY_JS, literal
+    for name in ("D.st.own", "D.st.opp", "D.st.cross", "D.st.grenade",
+                 "D.st.flash", "D.st.he", "D.r.opp"):
+        assert name in _REPLAY_JS, name
+    image = _drawn(short(alive=[ShortPosition(side="T", x=30, y=10, z=50)]))
+    rim = image.getpixel((432 + DOT_RADIUS, 336))
+    assert min(rim) > 150, rim  # OWN_RIM, white
+
+
+def test_the_group_size_is_the_models_typical_and_peak() -> None:
+    """Decisions 12 and 21: the domain says the size -- the largest, and
+    the usual one as the median of the rounds rounded down -- and both
+    reports read it; the short report says no "together" (decision 22)."""
+    def sizes(*players):
+        return _pattern(("Lobby",), [(f"d{i}", i, p) for i, p in
+                                     enumerate(players, 1)])
+
+    p = sizes(2, 2, 3, 4)
+    assert (p.players_typical, p.players_max, p.players_varied) == (2, 4, True)
+    assert sizes(1, 4).players_typical == 1  # the lower middle
+    assert sizes(4, 3, 4, 4).players_typical == 4
+    assert (sizes(3, 3).players_varied, sizes(3, 3).players_max) == (False, 3)
+    block = _block("full", 9, 4, [sizes(2, 2, 3, 4)])
+    _, (item,) = _summary_of(block)
+    assert "Lobby, yleensä 2, enintään 4 pelaajaa —" in item
+    _, (item,) = _summary_of(_block("full", 9, 4, [sizes(4, 3, 4, 4)]))
+    assert "Lobby, yleensä 4 pelaajaa —" in item
+    _, (item,) = _summary_of(_block("full", 9, 4, [sizes(3, 3, 3)]))
+    assert "Lobby, 3 pelaajaa —" in item and "yhdessä" not in item
+    # The long report keeps its own word, read off the same property.
+    lines, _ = view_module._route_pattern_lines(
+        block, 3, view_module._Flags(), matches=False, recency=False
+    )
+    assert lines[0].claims[0].text == "Lobby, jopa 4 pelaajaa"
+
+
+def test_the_ct_block_says_its_setup_comes_later() -> None:
+    """Decision 18: a CT pattern is a path from the first junction passed,
+    and read count-first it would contradict ``Asetelma 12 s``; the CT block
+    keeps its head and says the setup comes later."""
+    pattern = _pattern(("Hell",), [("d1", 1, 3), ("d2", 2, 3), ("d3", 3, 3)])
+    head, items = _summary_of(_block("full", 9, 3, [pattern]), side="CT")
+    assert head == "CT DEFAULT: 9 kierrosta 3 kartasta"
+    assert items == [
+        "Alkuasetelma tulee myöhemmässä versiossa; reitit ovat pitkässä "
+        "raportissa."
+    ]
+
+
+def test_a_side_that_all_opened_one_way_is_not_said_to_share_no_route() -> None:
+    """Decision 19, on the model's own engine: five players all opening
+    through one place in both rounds make no pattern (a one-place path of
+    the whole side divides nothing), so the block is thin -- and the line
+    says no route **beyond one place** recurred, never that none did."""
+    rows = [row("eco", n) for n in (1, 2)]
+    ticks = [
+        t
+        for n in (1, 2)
+        for player in "abcde"
+        for t in path(player, "TSpawn", "Mid", "Mid", "Mid", round_no=n)
+    ]
+    patterns = aggregate_module.route_patterns_for(
+        rows, ticks, [], [OWN], {DEMO: 0}, None
+    )
+    assert patterns == []
+    _, items = _summary_of(_block("eco", 2, 1, patterns))
+    assert items == [f"{NONE} (vaaditaan kaikilla {PATTERN_MIN_ROUNDS} "
+                     "kierroksella)."]
+    assert "ei samaa" not in items[0]
+
+
+def test_the_last_sample_point_bounds_what_the_window_says() -> None:
+    """Decision 20: until Story 5.4 reads the whole round, a place last
+    seen and a group still at its path's end are bounded by the last sample
+    point, said with its moment."""
+    s = short(
+        last_sample_seconds=24.0,
+        groups=[ShortGroup(players=1, start=place("Lobby"), end=None,
+                           died=False)],
+    )
+    assert "1 Lobby (viimeksi nähty siellä 24 s mennessä)" in _line(s)
+    legend = _legend(RULES, undated=False, team="X", step=None)
+    assert ("jää sinne = vielä reitin päässä viimeisessä näytepisteessä "
+            "(18 s), ei kierroksen lopussa") in legend
+
+
+def test_the_details_explain_every_mark_a_line_prints() -> None:
+    """Decision 23: each mark the lines and the summary can print, read
+    from the constant that prints it."""
+    legend = html_module.unescape(
+        _legend(RULES, undated=False, team="X", step=None)
+    )
+    for mark in (
+        view_module.ROUTE_RETURN,
+        view_module.ROUTE_COARSE_MARK.strip(),
+        view_module.ROUTE_INFERRED_MARK.strip(),
+        view_module.ROUTE_NO_CALLOUT_MARK.strip(),
+        view_module._capitalise(view_module.UNKNOWN_AREA),
+        view_module.RECENCY_NEWEST_INCLUDED,
+        view_module.RECENCY_NEWEST_ABSENT,
+        "k/M kartassa",
+        "viimeksi nähty siellä",
+        "ilman reittiä",
+        f"vähintään {PATTERN_MIN_ROUNDS} kierroksella",
+    ):
+        assert mark in legend, mark
+
+
+def test_every_details_sentence_starts_with_a_capital() -> None:
+    """Decision 27; a sentence opening on a mark's bracket is the mark's."""
+    legend = _legend(RULES, undated=True, team="X", step="0,25 s")
+    for sentence in re.findall(r"<li>(.*?)</li>", legend):
+        assert sentence[0].isupper() or sentence[0] == "(", sentence
+    assert "Valinta &quot;nimet&quot; näyttää" in legend
+
+
+def test_the_example_rule_says_newest_only_where_dates_exist() -> None:
+    """Decision 24: undated demos are ordered by id, so the example rule
+    says no "uusimman", and the undated caveat says the order is not the
+    games'."""
+    dated = _legend(RULES, undated=False, team="X", step=None)
+    undated = _legend(RULES, undated=True, team="X", step=None)
+    assert "ensin kunkin uusimman kartan viimeisin" in dated
+    assert "uusimman kartan" not in undated
+    assert "ensin kunkin kartan viimeisin, sitten seuraavat" in undated
+    assert "tunnisteen mukaan, eivät pelijärjestyksessä." in undated
+
+
+def test_the_claim_tail_is_the_long_reports_own() -> None:
+    """Decisions 17 and 29: one function writes what follows a claim's
+    round fraction for both reports."""
+    assert view_module.claim_tail(3, 4, 3, 4, True) == [
+        view_module.RECENCY_NEWEST_INCLUDED
+    ]
+    assert view_module.claim_tail(3, 7, 3, 4, False, match_unit="kartassa") == [
+        "3/4 kartassa",
+        view_module.RECENCY_NEWEST_ABSENT,
+    ]
+    assert view_module.claim_tail(3, 7, None, None, None) == []
+    claim = view_module.Claim(text="x", n=3, m=7, matches_n=2, matches_m=4,
+                              newest=False)
+    assert claim.sample_text == "3/7 kierroksesta, 2/4 ottelussa, ei uusimmassa"
+
+
+def test_the_summary_escapes_the_path() -> None:
+    pattern = _pattern(("<b>&",), [("d1", 1, 2), ("d2", 2, 2), ("d3", 3, 2)])
+    text = _summary(_block("full", 9, 3, [pattern]), 3, True, "T")
+    assert "&lt;b&gt;&amp;" in text and "<b>" not in text
+
+
+def test_the_reports_threshold_reaches_the_summary_end_to_end(
+    tmp_path: Path,
+) -> None:
+    """``render_short_report`` reads the report's own threshold
+    (``thresholds_used``) for the summary, as the long report does: a route
+    of two rounds in a block of more shows at a threshold of two, not of
+    three."""
+    _, report = _built(tmp_path, None)
+    m = report.maps[0]
+    side = next(s for s in m.sides if s.side == "T")
+    # The built default block, taken as five rounds (render validates
+    # nothing), with a route of two: the threshold decides alone.
+    block = next(b for b in side.round_types if b.round_type == "full")
+    pattern = _pattern(("Wanted",), [("d1", 1, 2), ("d2", 2, 2)])
+    block_copy = block.model_copy(update={
+        "route_patterns": [pattern],
+        "sample": block.sample.model_copy(update={"rounds": 5}),
+    })
+    sides = [
+        s.model_copy(update={"round_types": [
+            block_copy if b is block else b for b in s.round_types]})
+        if s is side else s
+        for s in m.sides
+    ]
+    for threshold, shown in [(3, False), (2, True)]:
+        used = {**report.thresholds_used,
+                "thresholds": {**report.thresholds_used["thresholds"],
+                               "small_sample_rounds": threshold}}
+        page = render_short_report(
+            report.model_copy(update={
+                "thresholds_used": used,
+                "maps": [m.model_copy(update={"sides": sides}),
+                         *report.maps[1:]],
+            }),
+            {},
+        )
+        assert ("Wanted" in page) is shown, threshold
+
+
+def test_a_short_round_needs_its_block_and_a_map_one_match_per_map(
+    tmp_path: Path,
+) -> None:
+    """Decisions 16 and 30: the summary reads the round's block, and writes
+    the block's matches as played maps; the model refuses a report where
+    either would fail in silence -- a map recorded in two demo files of one
+    match among them, built by the stage."""
+    from test_report_model import _with_a_short_round, full_report
+
+    written = _with_a_short_round(full_report()).model_dump(mode="json")
+    m = written["maps"][0]
+    present = {(s["side"], b["round_type"]) for s in m["sides"]
+               for b in s["round_types"]}
+    absent = next(t for t in SHORT_ROUND_TYPES if ("T", t) not in present
+                  or ("CT", t) not in present)
+    side = "T" if ("T", absent) not in present else "CT"
+    orphan = json.loads(json.dumps(written))
+    orphan["maps"][0]["short_rounds"][0].update(side=side, round_type=absent)
+    with pytest.raises(PappascoutError, match="no round type block"):
+        Report.model_validate(orphan)
+    match = "1-4c98a93e-19da-4baa-8633-f0f8d2e9a809"
+    with pytest.raises(PappascoutError, match="1 matches in 2 played maps"):
+        _built(tmp_path, None,
+               demos={f"{match}-0": "de_nuke", f"{match}-1": "de_nuke"})
 
 
 def test_every_other_rule_is_in_a_closed_details() -> None:
@@ -2095,3 +2361,97 @@ def test_a_24_0_0_report_is_refused_and_told_why(tmp_path: Path) -> None:
     assert REPORT_SCHEMA_CHANGE in str(raised.value)
     assert REPORT_SCHEMA_CHANGE.startswith("Version 25.0.0 ")
     assert "round-robin" in REPORT_SCHEMA_CHANGE
+
+
+# -- Story 5.3 review round 1, item 32: the verification gap's survivors ---------
+
+
+def test_the_area_level_is_held_to_the_blocks_threshold() -> None:
+    """S05: the area level's routes are selected at the block's own
+    threshold, as the fine level's are: a two-round area route in a block
+    that asks for three stays out, and the block is thin."""
+    area = [_pattern(("Yard",), [("d1", 1, 2), ("d2", 2, 2)])]
+    _, items = _summary_of(_block("full", 9, 3, [], area))
+    assert items == [f"{NONE} (vaaditaan vähintään 3 kierroksella)."]
+
+
+def test_a_pistol_route_of_two_maps_shows_whatever_the_reports_threshold() -> None:
+    """S07c: the pistol filters nothing (``block_thresholds``), so a route on
+    two of four pistols prints at a report threshold of three."""
+    route = _pattern(("Lobby",), [("d1", 1, 3), ("d2", 1, 3)])
+    _, items = _summary_of(_block("pistol", 4, 4, [route]), threshold=3)
+    assert items == ["2/4 kierroksella: Lobby, 3 pelaajaa — uusin mukana"]
+
+
+def test_the_small_mark_is_the_blocks_own_flag() -> None:
+    """S13: ``pieni otanta`` reads ``RoundTypeReport.small_sample``, the
+    model's mark, not a count of its own: a flag that disagrees with any
+    fixed round count is what prints."""
+    head, _ = _summary_of(_block("eco", 5, 2, small=True))
+    assert head.endswith(" — pieni otanta")
+    head, _ = _summary_of(_block("eco", 2, 1, small=False))
+    assert "pieni otanta" not in head
+
+
+@pytest.mark.parametrize(
+    ("round_type", "words"),
+    [
+        ("pistol", "PISTOOLI"),
+        ("force", "FORCE TAKUT"),
+        ("eco", "ECO TAKUT"),
+        ("half", "PUOLIOSTOT"),
+        ("full", "DEFAULT"),
+    ],
+)
+def test_every_summary_names_its_block_by_the_headings_words(
+    round_type, words
+) -> None:
+    """S26 and decision 26: one constant for the heading and the summary,
+    and every word of it pinned."""
+    head, _ = _summary_of(_block(round_type, 5, 3))
+    assert head.startswith(f"T {words}: ")
+    assert BLOCK_FI[round_type] == words
+
+
+def _sectioned(t_rounds: int, ct_rounds: int) -> str:
+    """One map with a default block on each side, as ``_map_section``
+    writes it."""
+    entry = PlayedMap(map_demo_id=DEMO, indexed=False, played_on=None,
+                      opponent=None)
+    m = MapReport.model_construct(
+        map_name="de_x",
+        played_maps=[entry],
+        picture=None,
+        short_rounds=[short(round_type="full", side="T"),
+                      short(round_type="full", side="CT", round_no=2)],
+        sample=Sample.model_construct(matches=3),
+        sides=[
+            SideReport.model_construct(
+                side="T", round_types=[_block("full", t_rounds, 3)]),
+            SideReport.model_construct(
+                side="CT", round_types=[_block("full", ct_rounds, 3)]),
+        ],
+    )
+    return "\n".join(_map_section(m, {}, RULES, _collected(), {}, 3))
+
+
+def test_each_sides_summary_is_its_own_blocks() -> None:
+    """S27, under decision 18: the CT block's summary reads the CT block
+    -- its own rounds -- and says the CT clause."""
+    text = _sectioned(7, 5)
+    heads = re.findall(r"<div class='head'>(.*?)</div>", text)
+    assert heads == ["T DEFAULT: 7 kierrosta 3 kartasta",
+                     "CT DEFAULT: 5 kierrosta 3 kartasta"]
+    ct = text.split("<h3>CT SIDE</h3>")[1]
+    assert "Alkuasetelma tulee myöhemmässä versiossa" in ct
+
+
+def test_the_summary_sits_under_its_heading_and_above_its_rounds() -> None:
+    """S28 and S30: heading, summary, then the example rounds, per block."""
+    text = _sectioned(7, 5)
+    for side in ("T SIDE", "CT SIDE"):
+        part = text.split(f"<h3>{side}</h3>")[1].split("<h3>")[0]
+        heading = part.index("<h4>DEFAULT</h4>")
+        summary = part.index("<div class='sum'>")
+        first_round = part.index("<div class='round'>")
+        assert heading < summary < first_round, side

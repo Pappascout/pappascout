@@ -162,6 +162,7 @@ from pappascout.domain.report import (
     Report,
     RosterEntry,
     RosterSample,
+    PATTERN_MIN_ROUNDS,
     ROUTE_PATTERN_ROUND_TYPES,
     ROUTE_ROUND_TYPE,
     RoundRecord,
@@ -2583,7 +2584,7 @@ def route_patterns_for(
         (
             (path, stayed, rounds)
             for (path, stayed), rounds in taken.items()
-            if len(rounds) >= 2
+            if len(rounds) >= PATTERN_MIN_ROUNDS
         ),
         key=lambda item: (
             -len(item[2]),

@@ -207,6 +207,7 @@ __all__ = [
     "RouteFlag",
     "RouteStep",
     "RoundRoute",
+    "PATTERN_MIN_ROUNDS",
     "ROUTE_PATTERN_ROUND_TYPES",
     "RoutePlace",
     "RoutePatternRound",
@@ -2333,6 +2334,12 @@ ROUTE_PATTERN_ROUND_TYPES: tuple[str, ...] = (
     "full",
 )
 
+#: The fewest rounds a path is taken in to be a :class:`RoutePattern`: **one
+#: round is not a recurrence**, so two is the least that can recur. One name
+#: for the model's field, ``aggregate``'s selection and the short report's
+#: thin line (Story 5.3, the lead's decision 13), so the three cannot drift.
+PATTERN_MIN_ROUNDS = 2
+
 
 class RoutePlace(_Node):
     """One place of a route pattern: a callout, its flag, and an alternation.
@@ -2425,7 +2432,7 @@ class RoutePattern(_Node):
     #: anywhere. **The end of a row is not the end of the round**
     #: (:class:`RouteStep`), so this is the last observation and no more.
     stayed: bool
-    rounds: list[RoutePatternRound] = Field(min_length=2)
+    rounds: list[RoutePatternRound] = Field(min_length=PATTERN_MIN_ROUNDS)
     newest: bool | None
 
     @property
@@ -2433,6 +2440,29 @@ class RoutePattern(_Node):
         """The rounds the path was taken in. **Derived, not a field**: a
         stored count beside the list it counts is a second copy."""
         return len(self.rounds)
+
+    @property
+    def players_max(self) -> int:
+        """The group's largest size over the pattern's rounds -- the peak
+        both reports print when the size varied (Story 5.3, the lead's
+        decisions 12 and 21). Derived, as :attr:`AnomalyRound.players_max`
+        is."""
+        return max(entry.players for entry in self.rounds)
+
+    @property
+    def players_varied(self) -> bool:
+        """Whether the group's size differed between the pattern's rounds."""
+        return len({entry.players for entry in self.rounds}) > 1
+
+    @property
+    def players_typical(self) -> int:
+        """The group's usual size: **the median of the per-round sizes,
+        rounded down to a whole player** -- the lower middle value when the
+        rounds are even in number (sizes 2, 2, 3, 4 give 2). Rounded down so
+        that the short report's usual size never claims a player more than
+        half the rounds saw (Story 5.3, the lead's decision 21)."""
+        sizes = sorted(entry.players for entry in self.rounds)
+        return sizes[(len(sizes) - 1) // 2]
 
     @property
     def matches(self) -> int:
@@ -3333,9 +3363,10 @@ class ShortSite(_Node):
 
     @property
     def players(self) -> int:
-        """The players who reached the site (Story 5.3: the line states
-        them). **Derived, not a field**, for :attr:`RoutePattern.n`'s
-        reason: a stored count beside the list it counts is a second copy."""
+        """The players whose way in is listed -- every player counted under
+        the site (Story 5.3: the line states them). **Derived, not a field**,
+        for :attr:`RoutePattern.n`'s reason: a stored count beside the list
+        it counts is a second copy."""
         return sum(way.players for way in self.ways)
 
     @model_validator(mode="after")
@@ -3623,10 +3654,13 @@ class MapReport(_Node):
     #: and a part shares one flag with any area of its name.
     places: list[PlaceName]
     #: The short report's rounds (Story 5.1, schema 22.0.0): per side and
-    #: per :attr:`ShortReportRules.round_types` type, the first rounds in the
-    #: map's demo order (:attr:`played_maps`: newest first where the match
-    #: index dates them, then by demo id) and, inside a demo, the later round
-    #: first -- the latest only as far as the dates say. **``None`` is "not computed" and ``[]`` is "computed,
+    #: per :attr:`ShortReportRules.round_types` type, since 25.0.0 (Story 5.3)
+    #: chosen **round-robin over the block's maps** in the map's demo order
+    #: (:attr:`played_maps`: newest first where the match index dates them,
+    #: then by demo id) -- the latest round of each map, then the next-latest
+    #: -- and shown in that order, the later round first inside a demo; the
+    #: latest only as far as the dates say. **``None`` is "not computed" and
+    #: ``[]`` is "computed,
     #: and the map has no such round"** -- the two are kept apart rather than
     #: defaulted into one, and :attr:`Report.short_report` says which
     #: (:meth:`Report._check_the_short_report_is_whole`).
@@ -4858,12 +4892,56 @@ class Report(_Node):
             raise ValueError(f"a demo's replays step at more than one step: {mixed}")
         steps = set().union(*of_demo.values())
         stated = self.short_report.track_seconds if built else None
+        self._check_the_short_rounds_have_their_blocks()
         if stated != (next(iter(steps)) if len(steps) == 1 else None):
             raise ValueError(
                 f"the short report's rules state the track step {stated}, but "
                 f"its replays step at {sorted(steps)}"
             )
         return self
+
+    def _check_the_short_rounds_have_their_blocks(self) -> None:
+        """Story 5.3 (the lead's decisions 16 and 30): the short report
+        reads each block's summary from the map's :class:`RoundTypeReport`
+        of the same side and type, and writes the block's match count as
+        **played maps**.
+
+        * Every short round's (side, round type) has that block, so a
+          summary cannot go missing in silence.
+        * A map with short rounds holds one match per played map
+          (``sample.matches == len(played_maps)``), the ground the word
+          *kartasta* rests on. A map recorded in two demo files, or one demo
+          imported twice under two names, breaks it, and is refused here
+          rather than counted wrong.
+        """
+        for m in self.maps:
+            if not m.short_rounds:
+                continue
+            blocks = {
+                (side.side, block.round_type)
+                for side in m.sides
+                for block in side.round_types
+            }
+            missing = sorted(
+                {(r.side, r.round_type) for r in m.short_rounds} - blocks
+            )
+            if missing:
+                raise AggregateError(
+                    f"Map {m.map_name} has short rounds with no round type "
+                    f"block to summarise them: {missing}.\n"
+                    "Aggregation builds both from the same rows, so this "
+                    "report.json has been edited by hand. Run aggregation "
+                    "again."
+                )
+            if m.sample.matches != len(m.played_maps):
+                raise AggregateError(
+                    f"Map {m.map_name} holds {m.sample.matches} matches in "
+                    f"{len(m.played_maps)} played maps, and the short report "
+                    "writes a block's matches as its played maps.\n"
+                    "One map recorded in two demo files, or one demo imported "
+                    "under two names, does this. Keep one demo of the map in "
+                    "the archive and run aggregation again."
+                )
 
     @model_validator(mode="after")
     def _check_rounds(self) -> Report:

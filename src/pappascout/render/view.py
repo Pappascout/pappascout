@@ -232,6 +232,7 @@ __all__ = [
     "round_list_demo_ids",
     "block_min_rounds",
     "block_thresholds",
+    "claim_tail",
     "pattern_min_rounds",
     "rounds_text",
     "record_text",
@@ -249,10 +250,10 @@ __all__ = [
 SHORT_REPORT_VIEW_PARTS: tuple[str, ...] = (
     "_Flags",
     "_block_states_matches",
+    "_capitalise",
     "_grenade",
     "_map_states_recency",
     "_pattern_path",
-    "_pattern_size",
     "_printed_patterns",
     "_repetition_requirement",
     "_route_place_label",
@@ -978,22 +979,42 @@ class Claim:
         was written from. It is printed whenever the model knows it, including
         on blocks that print no fraction at all.
         """
-        text = f"{self.n}/{self.m} {self.unit}"
-        # Identical fractions, not identical numbers: (3, 4) and (3, 4) say
-        # the same thing twice, while (2, 4) beside (3, 4) is the observation
-        # the story exists for.
-        if self.matches_n is not None and (
-            (self.matches_n, self.matches_m) != (self.n, self.m)
-        ):
-            text += f", {self.matches_n}/{self.matches_m} {MATCH_SAMPLE_UNIT}"
-        if self.newest is not None:
-            mark = (
-                RECENCY_NEWEST_INCLUDED
-                if self.newest
-                else RECENCY_NEWEST_ABSENT
-            )
-            text += f", {mark}"
-        return text
+        return ", ".join(
+            [
+                f"{self.n}/{self.m} {self.unit}",
+                *claim_tail(
+                    self.n, self.m, self.matches_n, self.matches_m, self.newest
+                ),
+            ]
+        )
+
+
+def claim_tail(
+    n: int,
+    m: int,
+    matches_n: int | None,
+    matches_m: int | None,
+    newest: bool | None,
+    match_unit: str = MATCH_SAMPLE_UNIT,
+) -> list[str]:
+    """What a claim says after its round fraction ``n/m``: the match
+    fraction, **left out when it is the round fraction again**, and the
+    recency mark when it is known (:attr:`Claim.sample_text` has the reasons
+    for both). ``None`` leaves that part out.
+
+    One function for both reports (Story 5.3, the lead's decisions 17 and
+    29): the short report's summary writes the same tail with its own unit
+    for the same count -- *kartassa*, a map's matches being its played maps.
+    """
+    tail = []
+    # Identical fractions, not identical numbers: (3, 4) and (3, 4) say the
+    # same thing twice, while (2, 4) beside (3, 4) is the observation the
+    # story exists for.
+    if matches_n is not None and (matches_n, matches_m) != (n, m):
+        tail.append(f"{matches_n}/{matches_m} {match_unit}")
+    if newest is not None:
+        tail.append(RECENCY_NEWEST_INCLUDED if newest else RECENCY_NEWEST_ABSENT)
+    return tail
 
 
 @dataclass(frozen=True)
@@ -3649,14 +3670,6 @@ def _pattern_path(
     )
 
 
-def _pattern_size(pattern: RoutePattern) -> tuple[int, bool]:
-    """The group's largest size over the pattern's rounds, and whether it
-    varied -- read off the rounds the model carries
-    (:attr:`~pappascout.domain.report.RoutePatternRound.players`)."""
-    counts = {entry.players for entry in pattern.rounds}
-    return max(counts), len(counts) > 1
-
-
 def _route_pattern_lines(
     report_type: RoundTypeReport,
     min_n: int,
@@ -3736,9 +3749,8 @@ def _route_pattern_lines(
     lines: list[Line] = []
     for pattern in printed:
         path = _pattern_path(pattern, flags)
-        most, varied = _pattern_size(pattern)
-        players = players_text(most)
-        if varied:
+        players = players_text(pattern.players_max)
+        if pattern.players_varied:
             players = f"{ROUTE_PATTERN_PEAK} {players}"
         if pattern.stayed:
             players = f"{players} {ROUTE_PATTERN_STAYED}"

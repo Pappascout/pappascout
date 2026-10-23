@@ -1782,8 +1782,20 @@ def _with_a_short_round(report: Report) -> Report:
         report.model_copy(
             update={
                 "short_report": RULES,
+                # The round's side and type are a block of its map's
+                # (Story 5.3: every short round has its summary's block).
                 "maps": [
-                    m.model_copy(update={"short_rounds": [short(replay=replay)]})
+                    m.model_copy(
+                        update={
+                            "short_rounds": [
+                                short(
+                                    replay=replay,
+                                    side=m.sides[0].side,
+                                    round_type=m.sides[0].round_types[0].round_type,
+                                )
+                            ]
+                        }
+                    )
                     for m in report.maps
                 ],
             }

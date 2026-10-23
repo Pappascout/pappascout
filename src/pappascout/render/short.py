@@ -51,45 +51,56 @@ back of T spawn).
 Story 5.3: the summary, the line's sentences and the drawn legend
 ------------------------------------------------------------------
 **Each block opens with a summary**, count first. Its head names the block
-in words (``T-forcet: 7 kierrosta 4 kartasta``; a pistol block whose rounds
-are its maps, more than one, says ``1 joka pelatusta kartasta (4
-karttaa)``) and marks a small sample (``pieni otanta``,
-:attr:`~pappascout.domain.report.RoundTypeReport.small_sample`). Under it,
-one recurring route per line -- **the routes the long report prints for the
-same block**, by its own selection at its own threshold
-(:func:`~pappascout.render.view._printed_patterns`,
+by its heading's own words (:data:`BLOCK_FI`) with the block's rounds and
+played maps (a pistol block whose rounds are its maps, more than one, says
+it is one from each) and marks a small sample (``pieni otanta``,
+:attr:`~pappascout.domain.report.RoundTypeReport.small_sample`).
+
+**On the T side**, one recurring route per line -- **the routes the long
+report prints for the same block**, by its own selection at its own
+threshold (:func:`~pappascout.render.view._printed_patterns`,
 :func:`~pappascout.render.view.block_thresholds`), the fine level's, or the
 area level's where the fine prints none -- at most :data:`SUMMARY_PATTERNS`,
-then :data:`SUMMARY_MORE_FI`. A line is ``n/m
-kierroksella: <path>, <players>``, then the played maps (``k/M kartassa``)
-only when the block spans more than one map and that fraction is not the
-round fraction again, then the recency mark only where the map states one
+then :data:`SUMMARY_MORE_FI`. A line is ``n/m kierroksella: <path>,
+<players>``, then the long report's own tail
+(:func:`~pappascout.render.view.claim_tail`): the played maps only when the
+block spans more than one and that fraction is not the round fraction again,
+and the recency mark only where the map states one
 (:func:`~pappascout.render.view._map_states_recency`) and the model knows
-it. The players are :data:`SUMMARY_MOVED_FI`, or :data:`SUMMARY_STAYED_FI`
-for those last seen alive at the path's end, with ``jopa`` when the size
-varied. Inside
-one map the model's match count is the played maps (measured 2026-10-23:
-equal in all 83 blocks of the archive), so the short report says
-``kartassa`` where the long report says ``ottelussa``. A block with no
-printed route says why: one round cannot recur, or no route recurred as
-often as the block's threshold asks
-(:func:`~pappascout.render.view._repetition_requirement`). **No count is
-made here**: every number is a field of the model or a property of it.
+it. The players are the model's (:attr:`~pappascout.domain.report
+.RoutePattern.players_typical` and ``players_max``): the one count when the
+group's size did not vary, else :data:`SUMMARY_VARIED_FI`; and
+:data:`SUMMARY_STAYED_FI` for those still at the path's end at the last
+sample point, which the legend names. Inside one map the model's match
+count is the map's played maps -- held by :class:`~pappascout.domain.report
+.Report` -- so the short report writes :data:`MAP_UNIT_FI` where the long
+report writes ``ottelussa``. A block with no printed route says why: one
+round cannot recur, or no route beyond one place recurred as often as the
+block's threshold asks (:data:`SUMMARY_NONE_FI`, the model's own rule).
 
-**The T line is sentences**: ``A-sitelle 36 s, 1 pelaaja: 1 rafters
-kautta (N kuoli).`` -- the site's players
+**On the CT side** the summary says the initial setup comes later
+(:data:`SUMMARY_CT_FI`, Story 5.5): a CT pattern is a path from the first
+junction passed, and read count-first beside ``Asetelma 12 s`` it would
+read as the setup. **No count is made here**: every number is a field of
+the model or a property of it.
+
+**The T line is sentences**: the site, its players
 (:attr:`~pappascout.domain.report.ShortSite.players`) and each way in,
-named ``X kautta`` or ``suoraan`` -- then the later sites, the bomb,
+named ``X kautta`` or ``suoraan``, then the later sites, the bomb,
 ``Muut:`` (``Pelaajat:`` when no site was reached) with every other
-player's first junction and end, a player seen at one place only marked
-:data:`LAST_SEEN_FI` so the place is not read as a route, and the
-utility by type. The CT line is ``Asetelma 12 s: …``.
+player's first junction and end -- a player whose first junction is also
+the last place he was seen alive, at one place or back where he started,
+:data:`LAST_SEEN_FI`, bounded by the last sample point -- and the utility
+by type, each sentence starting with a capital. The CT line is
+``Asetelma 12 s: ...``.
 
-**The legend is drawn**: one row of the replay's symbols, each drawn with
-the replay's own constants (:data:`DOT_RADIUS`, :data:`SMOKE_RADIUS`,
-:data:`SIDE_COLOUR` and the rest) on its dark background, with a word or
-two; every other rule is a short sentence in a closed ``<details>``, stated
-from :attr:`~pappascout.domain.report.Report.short_report`.
+**The legend is drawn**: one row of symbols, drawn with the names the
+replay's script reads from its JSON (:data:`OWN_RIM`, :data:`OPPONENT_RIM`,
+:data:`DOT_RADIUS`, :data:`FIRE_RADIUS` and the rest) on its dark
+background, with a word or two: the scouted team and the opponent each in
+both side colours. Every other rule -- and every mark a line can print --
+is a short sentence in a closed ``<details>``, stated from
+:attr:`~pappascout.domain.report.Report.short_report`.
 """
 
 from __future__ import annotations
@@ -105,6 +116,7 @@ from PIL import Image, ImageDraw, UnidentifiedImageError
 
 from pappascout.constants import seconds_label
 from pappascout.domain.report import (
+    PATTERN_MIN_ROUNDS,
     MapPicture,
     ShortReplay,
     MapReport,
@@ -118,23 +130,31 @@ from pappascout.domain.report import (
     ShortRound,
 )
 from pappascout.render.view import (
+    GRENADE_TYPE_FI,
     MATCH_DATE_MISSING,
     MATCH_NOT_INDEXED,
     OPPONENT_MISSING,
+    RECENCY_NEWEST_ABSENT,
+    RECENCY_NEWEST_INCLUDED,
     ROUND_TYPE_ORDER,
     ROUTE_ARROW,
+    ROUTE_COARSE_MARK,
     ROUTE_DIED,
+    ROUTE_INFERRED_MARK,
+    ROUTE_NO_CALLOUT_MARK,
+    ROUTE_RETURN,
     UNKNOWN_AREA,
     _block_states_matches,
+    _capitalise,
     _Flags,
     _grenade,
     _map_states_recency,
     _pattern_path,
-    _pattern_size,
     _printed_patterns,
     _repetition_requirement,
     _route_place_label,
     block_thresholds,
+    claim_tail,
     pattern_min_rounds,
     players_text,
     rounds_text,
@@ -149,9 +169,11 @@ PICTURE_WIDTH = 480
 DOT_RADIUS = 6
 #: Half the length of a dead player's cross.
 CROSS_RADIUS = 6
-#: A smoke and a fire, as symbols and not to scale.
+#: A smoke and a fire, as symbols and not to scale. **One fire radius for
+#: the picture and the replay** (Story 5.3, the lead's decision 28): larger
+#: than a player's dot, so the two are told apart.
 SMOKE_RADIUS = 13
-FIRE_RADIUS = 6
+FIRE_RADIUS = 8
 SIDE_COLOUR: dict[str, tuple[int, int, int]] = {
     "CT": (59, 130, 246),
     "T": (239, 68, 68),
@@ -163,9 +185,24 @@ FIRE_FILL = (249, 115, 22, 200)
 HE_RADIUS = 11
 FLASH_RADIUS = 9
 FLASH_FILL = (255, 255, 255, 210)
-#: A fire in the replay: larger than a player's dot, so the two are told
-#: apart (the picture keeps :data:`FIRE_RADIUS`).
-REPLAY_FIRE_RADIUS = 8
+#: Story 5.3 (the lead's decision 14): the rims and widths the replay, the
+#: picture and the legend's row all draw with -- one set of names, which the
+#: replay's script reads from its JSON and the legend and the picture from
+#: here. The scouted team's dot has a white rim, the opponent's a dark one
+#: and one pixel less radius; the still picture rims every dot white.
+OWN_RIM = "#fff"
+OWN_RIM_WIDTH = 2
+OPPONENT_RIM = "#111"
+OPPONENT_RIM_WIDTH = 1.5
+OPPONENT_DOT_RADIUS = DOT_RADIUS - 1
+#: A cross: a dark edge under the side's colour.
+CROSS_EDGE = "#000"
+CROSS_EDGE_WIDTH = 5
+CROSS_WIDTH = 3
+#: A smoke's, a fire's and a flash's rim, and an HE's ring.
+GRENADE_RIM_WIDTH = 2
+FLASH_RIM = "#fff"
+HE_WIDTH = 3
 
 TITLE_FI = "{team} ANALYYSI"
 PLAYED_MAPS_FI = "PELATUT KARTAT"
@@ -200,9 +237,11 @@ BOMB_FI: dict[str, str] = {
 }
 OTHERS_FI = "Muut: {groups}"
 PLAYERS_FI = "Pelaajat: {groups}"
-#: A player seen at one place only: where he was last seen alive, which is
-#: no way anywhere -- said, so the place is not read as a route.
-LAST_SEEN_FI = "{place} (viimeksi nähty siellä)"
+#: A player whose first junction is also the last place he was seen alive
+#: -- seen at one place only, **or back where he started** (X -> Y -> X):
+#: no way anywhere, said so, and bounded by the last sample point it was
+#: read at (the lead's decision 20; Story 5.4 reads the whole round).
+LAST_SEEN_FI = "{place} (viimeksi nähty siellä {seconds} s mennessä)"
 NO_ROUTE_FI = "{players} ilman reittiä"
 SETUP_FI = "Asetelma {seconds} s: {spots}"
 UTILITY_FI = "{grenade}: {places}"
@@ -223,31 +262,50 @@ KEYS_FI: dict[str, str] = {
     "T": "T",
     "CT": "CT",
     "own": "{team} (toistossa)",
+    "foe": "vastustaja (toistossa)",
     "dead": "kuollut",
-    "smoke": "savu",
-    "fire": "tuli",
-    "flash": "flash",
-    "he": "HE",
+    # The grenades by the long report's own names (decision 29).
+    "smoke": GRENADE_TYPE_FI["smoke"],
+    "fire": f"{GRENADE_TYPE_FI['molotov']} / {GRENADE_TYPE_FI['incendiary']}",
+    "flash": GRENADE_TYPE_FI["flashbang"],
+    "he": GRENADE_TYPE_FI["he"],
 }
 DETAILS_TITLE_FI = "Miten tätä luetaan"
+#: Every sentence starts with a capital (the lead's decision 27), and every
+#: mark a line can print is explained (decision 23).
 DETAILS_FI: tuple[str, ...] = (
-    "Lohkon yhteenveto: samat toistuvat reitit ja luvut kuin pitkässä "
-    "raportissa, enintään {patterns} reittiä; jopa N = ryhmän koko vaihteli, "
-    "jää sinne = nähty viimeksi elossa reitin päässä.",
-    "Esimerkkikierroksia enintään {rounds}: ensin kunkin uusimman kartan "
-    "viimeisin, sitten seuraavat uusimmasta kartasta.",
+    "Lohkon yhteenveto (T): pitkän raportin samat toistuvat reitit samoin "
+    "luvuin, tarkoilla paikoilla ja laajemmilla alueilla vain, kun tarkkoja "
+    "ei ole; enintään {patterns} reittiä. CT:n alkuasetelma tulee "
+    "myöhemmässä versiossa.",
+    "Yhteenvedon luvut: n/m kierroksella = lohkon kierroksista; k/M kartassa "
+    "= lohkon pelatuista kartoista, kun luku ei ole sama; {newest} / "
+    "{not_newest} = onko kartan uusin pelattu kartta mukana.",
+    "Pelaajia: yleensä N = kierrosten mediaani alaspäin pyöristettynä, "
+    "enintään M = suurin ryhmä; jää sinne = vielä reitin päässä viimeisessä "
+    "näytepisteessä ({last} s), ei kierroksen lopussa.",
+    "Toistuva reitti näkyy vasta, kun sama reitti toistuu vähintään "
+    "{floor} kierroksella; yhden paikan reitti, jonka koko puoli kulki, ja "
+    "yksin eteenpäin jatkanut pelaaja eivät ole reittejä.",
+    "{examples}",
     "T-rivi: X-sitelle N s = ensimmäinen oma pelaaja sitellä, elossa tai "
     "kuolleena, {last} s mennessä; kautta = viimeinen risteys ennen siteä, "
     "suoraan = ei risteystä.",
     "({died}) = sitelle menneistä kuoli kierroksen aikana.",
     "Muut ja Pelaajat: ensimmäinen risteys {arrow} viimeinen paikka; T:n "
-    "{dead} X = kuoli kierroksen aikana paikassa X.",
+    "{dead} X = kuoli kierroksen aikana paikassa X; viimeksi nähty siellä = "
+    "pelaaja ei liikkunut risteyksestä toiseen tai palasi lähtöpaikkaansa "
+    "{last} s mennessä; ilman reittiä = ei yhtään risteystä.",
     "{later} X-sitellä = {last} s jälkeen oma pelaaja kuoli sitellä tai "
     "tappoi sieltä.",
     "{exploded} / {defused} = kierroksen voittotapa.",
     "CT-rivi: sijainnit {picture} s kohdalla tai viimeisessä näytepisteessä "
     "ennen sitä; CT:n {dead} X = kuollut siihen mennessä.",
     "Utility: omat ({grenades}) {last} s asti; paikka on arvio.",
+    "Merkit: {back} = kulki edestakaisin kahden paikan välillä; ({coarse}) = "
+    "alue kattaa useita calloutteja; ({inferred}) = callout on päätelty, ei "
+    "vahvistettu; ({no_callout}) = paikalla ei ole calloutia; {unknown} = "
+    "peli ei nimennyt paikkaa.",
     "Kuva: {picture} s kohdalla, tai {before} s ennen kierroksen ensimmäistä "
     "kuolemaa (kumman tahansa joukkueen), jos se tulee aiemmin; kuvassa "
     "kaikilla pisteillä on valkoinen reuna.",
@@ -255,6 +313,16 @@ DETAILS_FI: tuple[str, ...] = (
     "mukaan, reunan väri = heittäjän puoli; tuli, johon ei osunut yhtään "
     "syttymistä, ei näy.",
     "Näytepisteet {first}-{last} s{interval}.",
+)
+#: The example rounds' rule: "uusin" only where the dates say which map is
+#: the newest (the lead's decision 24).
+EXAMPLES_DATED_FI = (
+    "Esimerkkikierroksia enintään {rounds}: ensin kunkin uusimman kartan "
+    "viimeisin, sitten seuraavat uusimmasta kartasta."
+)
+EXAMPLES_UNDATED_FI = (
+    "Esimerkkikierroksia enintään {rounds}: ensin kunkin kartan viimeisin, "
+    "sitten seuraavat, karttojen järjestyksessä."
 )
 #: Only when a round replays (Story 5.2's rules: the step, the floor dwell
 #: and the bursts' drawing time).
@@ -264,12 +332,13 @@ REPLAY_DETAIL_FI = (
     "toisessa kerroksessa piirretään ympäröivään. Aukon yli piste on "
     "lähimmässä havaitussa kohdassa, ja se näkyy viimeiseen kohtaan, jossa "
     "pelaaja nähtiin elossa; kuvan ulkopuolinen piste on kuvan reunassa. HE "
-    "ja flash näkyvät {burst} s (piirtosääntö). {names} näyttää joukkueen "
-    "{team} pelaajien nimet. Yksi toisto kerrallaan."
+    "ja {flash} näkyvät {burst} s (piirtosääntö). Valinta {names} näyttää "
+    "joukkueen {team} pelaajien nimet. Yksi toisto kerrallaan."
 )
 LEGEND_INTERVAL_FI = " {seconds} s välein"
 LEGEND_UNDATED_FI = (
-    "Päiväämättömät demot tulevat päivättyjen jälkeen tunnisteen mukaan."
+    "Päiväämättömät demot tulevat päivättyjen jälkeen tunnisteen mukaan, "
+    "eivät pelijärjestyksessä."
 )
 #: The replay's track step when the demos' steps differ.
 REPLAY_STEP_PER_DEMO_FI = "demon oman jäsennysaskeleen"
@@ -278,37 +347,44 @@ REPLAY_TIME_FI = "Aika freezetimen lopusta"
 REPLAY_SPEED_FI = "Nopeus"
 REPLAY_NAMES_FI = "nimet"
 #: Story 5.3 (the lead's decision 8): the block's summary, count first and
-#: one route per line, the block named in words.
-BLOCK_WORDS_FI: dict[str, str] = {
-    "pistol": "pistoolit",
-    "eco": "ecot",
-    "force": "forcet",
-    "half": "puoliostot",
-    "full": "täysostot",
-}
-SUMMARY_HEAD_FI = "{side}-{block}: {rounds} {maps} kartasta"
+#: one route per line. The block is named by its heading's own words,
+#: :data:`BLOCK_FI` (decision 26).
+SUMMARY_HEAD_FI = "{side} {block}: {rounds} {maps} kartasta"
 #: The pistol, one per map: said so when the rounds are the maps.
 SUMMARY_HEAD_PISTOL_FI = (
-    "{side}-{block}: {rounds}, 1 joka pelatusta kartasta ({maps} karttaa)"
+    "{side} {block}: {rounds}, 1 joka pelatusta kartasta ({maps} karttaa)"
 )
 SUMMARY_SMALL_FI = " — pieni otanta"
 SUMMARY_ROUTE_FI = "{n}/{m} kierroksella: {path}, {players}"
-SUMMARY_MOVED_FI = "{players} yhdessä"
+#: The group's size: typical and peak when it varied, else the one count
+#: (decisions 21 and 22; the model has no timing for a group, so nothing
+#: says they moved together).
+SUMMARY_VARIED_FI = "yleensä {typical}, enintään {players}"
+#: ... and when the usual size is also the largest.
+SUMMARY_USUALLY_FI = "yleensä {players}"
 SUMMARY_STAYED_FI = "{players} jää sinne"
-SUMMARY_PEAK_FI = "jopa {players}"
-#: Inside one map the long report's match count is the played maps
-#: (measured: equal in all 83 blocks), so the short report says "kartassa".
-SUMMARY_MAPS_FI = "{n}/{m} kartassa"
-SUMMARY_NEWEST_FI: dict[bool, str] = {
-    True: "myös uusimmassa",
-    False: "ei uusimmassa",
-}
+#: Inside one map the match count is the map's played maps -- held by
+#: :meth:`~pappascout.domain.report.Report._check_the_short_rounds_have_their_blocks`
+#: -- so the short report writes it in his word.
+MAP_UNIT_FI = "kartassa"
 #: How many recurring routes the summary names; the rest are in the long
 #: report.
 SUMMARY_PATTERNS = 3
-SUMMARY_MORE_FI = "lisää reittejä pitkässä raportissa"
-SUMMARY_ONE_ROUND_FI = "yksi kierros ei kerro toistoa"
-SUMMARY_NONE_FI = "ei samaa reittiä {requirement}"
+SUMMARY_MORE_FI = "Lisää reittejä pitkässä raportissa."
+SUMMARY_ONE_ROUND_FI = "Yksi kierros ei kerro toistoa."
+#: The model's rule, not "no common route" (decision 19): a one-place path
+#: the whole side took, and a lone player moving on, are not routes.
+SUMMARY_NONE_FI = (
+    "Toistuvaa reittiä yhtä paikkaa pidemmälle ei löytynyt "
+    "(vaaditaan {requirement})."
+)
+#: The CT block until Story 5.5 (decision 18): a CT pattern is a path from
+#: the first junction passed before the setup, and read count-first beside
+#: ``Asetelma 12 s`` it would read as the setup.
+SUMMARY_CT_FI = (
+    "Alkuasetelma tulee myöhemmässä versiossa; reitit ovat pitkässä "
+    "raportissa."
+)
 #: The grenades' codes in the replay's JSON: the script draws by number.
 REPLAY_GRENADE_CODE: dict[str, int] = {
     "smoke": 0,
@@ -419,7 +495,10 @@ def _t_line(short: ShortRound) -> list[str]:
     groups = []
     for group in short.groups:
         if group.start is not None and group.end is None:
-            text = LAST_SEEN_FI.format(place=_place(group.start))
+            text = LAST_SEEN_FI.format(
+                place=_place(group.start),
+                seconds=_time(short.last_sample_seconds or 0.0),
+            )
         else:
             chain = [_place(group.start)] if group.start else []
             if group.end:
@@ -452,7 +531,7 @@ def _line(short: ShortRound) -> str:
         by_type.setdefault(use.grenade_type, []).append(text)
     parts.extend(
         UTILITY_FI.format(
-            grenade=html.escape(_grenade(g)).capitalize(), places=", ".join(t)
+            grenade=html.escape(_capitalise(_grenade(g))), places=", ".join(t)
         )
         for g, t in by_type.items()
     )
@@ -527,7 +606,7 @@ def _picture(
             (x - r, y - r, x + r, y + r),
             fill=SMOKE_FILL if smoke else FIRE_FILL,
             outline=SIDE_COLOUR[grenade.side] + (255,),
-            width=2,
+            width=GRENADE_RIM_WIDTH,
         )
     image = Image.alpha_composite(image, overlay)
     draw = ImageDraw.Draw(image)
@@ -536,13 +615,16 @@ def _picture(
         draw.ellipse(
             (x - DOT_RADIUS, y - DOT_RADIUS, x + DOT_RADIUS, y + DOT_RADIUS),
             fill=SIDE_COLOUR[player.side],
-            outline=(255, 255, 255),
-            width=2,
+            outline=OWN_RIM,
+            width=OWN_RIM_WIDTH,
         )
     for death in short.deaths:
         x, y = _mark(pixel, picture, death)
         r = CROSS_RADIUS
-        for width, colour in ((5, (0, 0, 0)), (3, SIDE_COLOUR[death.side])):
+        for width, colour in (
+            (CROSS_EDGE_WIDTH, CROSS_EDGE),
+            (CROSS_WIDTH, SIDE_COLOUR[death.side]),
+        ):
             draw.line((x - r, y - r, x + r, y + r), fill=colour, width=width)
             draw.line((x - r, y + r, x + r, y - r), fill=colour, width=width)
     buffer = io.BytesIO()
@@ -580,7 +662,6 @@ img{display:block;width:100%;max-width:480px;height:auto;border-radius:6px}
 .sum ul{margin:.2rem 0 0;padding-left:1.1rem}
 .keys{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0 0 .6rem;font-size:.9rem}
 .key{display:inline-flex;align-items:center;gap:6px}
-details.legend{font-size:.85rem;color:#4b5563}
 details.legend ul{margin:.4rem 0 0;padding-left:1.1rem}
 .replay{margin-top:.5rem;max-width:480px}
 .replay canvas{display:block;width:100%;height:auto;border-radius:6px;
@@ -768,18 +849,19 @@ const A=P(i),B=P(q),a=(t-T(i))/(T(q)-T(i));if(J.has(q))return a<.5?A:B;
 return[A[0]+(B[0]-A[0])*a,A[1]+(B[1]-A[1])*a];};
 const draw=()=>{c.drawImage(img,0,0,M.w,M.h);
 for(const[s,k,x,y,a,b]of r.g){if(k<2){if(t>=a&&(t<b||b==r.e))
-ring(x,y,k?D.r.fire:D.r.smoke,k?D.fire:D.smoke,D.c[s],2);}
-else if(t>=a&&t<a+D.burst){if(k==2)ring(x,y,D.r.he,null,D.he,3);
-else ring(x,y,D.r.flash,D.flash,'#fff',2);}}
+ring(x,y,k?D.r.fire:D.r.smoke,k?D.fire:D.smoke,D.c[s],D.st.grenade);}
+else if(t>=a&&t<a+D.burst){if(k==2)ring(x,y,D.r.he,null,D.he,D.st.he);
+else ring(x,y,D.r.flash,D.flash,D.st.flash,D.st.grenade);}}
 for(const[s,o,tr,n,J]of r.p){const p=at(tr,J);if(!p)continue;
-const R=D.r.dot-(o?0:1),X=Math.min(Math.max(p[0],R),M.w-R),
-Y=Math.min(Math.max(p[1],R),M.h-R);
-ring(X,Y,R,D.c[s],o?'#fff':'#111',o?2:1.5);
+const R=o?D.r.dot:D.r.opp,E=o?D.st.own:D.st.opp,
+X=Math.min(Math.max(p[0],R),M.w-R),Y=Math.min(Math.max(p[1],R),M.h-R);
+ring(X,Y,R,D.c[s],E[0],E[1]);
 if(n!=null&&names.checked){c.font='11px system-ui,sans-serif';
 c.lineWidth=3;c.strokeStyle='#000';c.strokeText(D.n[n],X+8,Y+4);
 c.fillStyle='#fff';c.fillText(D.n[n],X+8,Y+4);}}
 for(const[s,x,y,k]of r.k)if(t>=k){const q=D.r.cross;
-for(const[w,col]of[[5,'#000'],[3,D.c[s]]]){c.lineWidth=w;c.strokeStyle=col;
+for(const[w,col]of[[D.st.cross[1],D.st.cross[0]],[D.st.cross[2],D.c[s]]]){
+c.lineWidth=w;c.strokeStyle=col;
 c.beginPath();c.moveTo(x-q,y-q);c.lineTo(x+q,y+q);c.moveTo(x-q,y+q);
 c.lineTo(x+q,y-q);c.stroke();}}
 clock.textContent=t.toFixed(1).replace('.',',')+' s';bar.value=t;};
@@ -797,82 +879,91 @@ img.complete?draw():img.addEventListener('load',draw);});})();
 
 
 def _route_item(
-    pattern: RoutePattern, block: RoundTypeReport, matches: bool, recency: bool
+    pattern: RoutePattern,
+    block: RoundTypeReport,
+    matches: bool,
+    recency: bool,
 ) -> str:
-    """One recurring route, count first, from the fields the long report's
-    claim is built from (:func:`~pappascout.render.view._route_pattern_lines`):
-    the rounds of the block, the played maps when they say something the
-    rounds do not, and the recency mark."""
-    most, varied = _pattern_size(pattern)
-    players = players_text(most)
-    if varied:
-        players = SUMMARY_PEAK_FI.format(players=players)
-    players = (SUMMARY_STAYED_FI if pattern.stayed else SUMMARY_MOVED_FI).format(
-        players=players
-    )
+    """One recurring route, count first: the block's rounds, the path, the
+    group's size from the model (:attr:`~pappascout.domain.report
+    .RoutePattern.players_typical` and ``players_max``), then the long
+    report's own tail (:func:`~pappascout.render.view.claim_tail`) in the
+    played maps' word."""
+    players = players_text(pattern.players_max)
+    if pattern.players_varied:
+        players = (
+            SUMMARY_USUALLY_FI.format(players=players)
+            if pattern.players_typical == pattern.players_max
+            else SUMMARY_VARIED_FI.format(
+                typical=pattern.players_typical, players=players
+            )
+        )
+    if pattern.stayed:
+        players = SUMMARY_STAYED_FI.format(players=players)
     text = SUMMARY_ROUTE_FI.format(
         n=pattern.n,
         m=block.sample.rounds,
         path=_pattern_path(pattern, _Flags(), escape=_escape),
         players=players,
     )
-    after = []
-    if matches and (pattern.matches, block.sample.matches) != (
+    tail = claim_tail(
         pattern.n,
         block.sample.rounds,
-    ):
-        after.append(
-            SUMMARY_MAPS_FI.format(n=pattern.matches, m=block.sample.matches)
-        )
-    if recency and pattern.newest is not None:
-        after.append(SUMMARY_NEWEST_FI[pattern.newest])
-    return text + (" — " + ", ".join(after) if after else "")
+        pattern.matches if matches else None,
+        block.sample.matches if matches else None,
+        pattern.newest if recency else None,
+        match_unit=MAP_UNIT_FI,
+    )
+    return text + (" — " + ", ".join(tail) if tail else "")
 
 
 def _summary(
     block: RoundTypeReport, threshold: int | None, recency: bool, side: str
 ) -> str:
-    """The block's summary (Story 5.3): its base, then the recurring routes
-    the long report prints for the same block -- its own selection
-    (:func:`~pappascout.render.view._printed_patterns`), the fine level's,
-    or the area level's where the fine prints none -- one per line, count
-    first. Selection and wording only: every count is the model's."""
+    """The block's summary (Story 5.3): its base, then -- on the T side --
+    the recurring routes the long report prints for the same block, by its
+    own selection (:func:`~pappascout.render.view._printed_patterns` at
+    :func:`~pappascout.render.view.block_thresholds`' ``min_n``): the fine
+    level's, or the area level's where the fine prints none; one per line,
+    count first. The CT side says its setup comes later (decision 18).
+    Selection and wording only: every count is the model's."""
     sample = block.sample
-    words = BLOCK_WORDS_FI[block.round_type]
-    if block.round_type == "pistol" and sample.rounds == sample.matches > 1:
-        head = SUMMARY_HEAD_PISTOL_FI.format(
-            side=side,
-            block=words,
-            rounds=rounds_text(sample.rounds),
-            maps=sample.matches,
-        )
-    else:
-        head = SUMMARY_HEAD_FI.format(
-            side=side,
-            block=words,
-            rounds=rounds_text(sample.rounds),
-            maps=sample.matches,
-        )
+    words = BLOCK_FI[block.round_type]
+    form = (
+        SUMMARY_HEAD_PISTOL_FI
+        if block.round_type == "pistol" and sample.rounds == sample.matches > 1
+        else SUMMARY_HEAD_FI
+    )
+    head = form.format(
+        side=side,
+        block=words,
+        rounds=rounds_text(sample.rounds),
+        maps=sample.matches,
+    )
     if block.small_sample:
         head += SUMMARY_SMALL_FI
-    _, min_n = block_thresholds(block, threshold)
-    patterns = _printed_patterns(block.route_patterns, min_n) or (
-        _printed_patterns(block.area_route_patterns, min_n)
-    )
-    matches = _block_states_matches(block)
-    items = [
-        _route_item(pattern, block, matches, recency)
-        for pattern in patterns[:SUMMARY_PATTERNS]
-    ]
-    if len(patterns) > SUMMARY_PATTERNS:
-        items.append(SUMMARY_MORE_FI)
-    if not patterns:
-        if sample.rounds < 2:
-            items.append(SUMMARY_ONE_ROUND_FI)
-        else:
-            # The model's floor: a route recurs in two rounds at the least.
-            requirement = _repetition_requirement(max(min_n, 2), sample.rounds)
-            items.append(SUMMARY_NONE_FI.format(requirement=requirement))
+    if side != "T":
+        items = [SUMMARY_CT_FI]
+    else:
+        _, min_n = block_thresholds(block, threshold)
+        patterns = _printed_patterns(block.route_patterns, min_n) or (
+            _printed_patterns(block.area_route_patterns, min_n)
+        )
+        matches = _block_states_matches(block)
+        items = [
+            _route_item(pattern, block, matches, recency)
+            for pattern in patterns[:SUMMARY_PATTERNS]
+        ]
+        if len(patterns) > SUMMARY_PATTERNS:
+            items.append(SUMMARY_MORE_FI)
+        if not patterns:
+            if sample.rounds < PATTERN_MIN_ROUNDS:
+                items.append(SUMMARY_ONE_ROUND_FI)
+            else:
+                requirement = _repetition_requirement(
+                    max(min_n, PATTERN_MIN_ROUNDS), sample.rounds
+                )
+                items.append(SUMMARY_NONE_FI.format(requirement=requirement))
     return (
         f"<div class='sum'><div class='head'>{head}</div><ul>"
         + "".join(f"<li>{item}</li>" for item in items)
@@ -988,36 +1079,51 @@ def _symbol(svg: str, size: int = 30) -> str:
 
 
 def _keys(team: str) -> str:
-    """The legend's one row: each symbol drawn as the replay draws it
-    (:data:`_REPLAY_JS`, the same radii, fills and rims), with its words."""
+    """The legend's one row: each symbol drawn with the names the replay
+    draws with (:data:`OWN_RIM`, :data:`OPPONENT_RIM`, the radii and widths),
+    with its words. The scouted team and the opponent are each drawn in both
+    side colours, so neither reads as one side (decision 25)."""
     c = {side: _rgb(colour) for side, colour in SIDE_COLOUR.items()}
 
-    def dot(fill: str, rim: str, width: float, r: int) -> str:
+    def dot(fill: str, rim: str, width: float, r: int, x: int = 15) -> str:
         return (
-            f"<circle cx='15' cy='15' r='{r}' fill='{fill}' stroke='{rim}' "
+            f"<circle cx='{x}' cy='15' r='{r}' fill='{fill}' stroke='{rim}' "
             f"stroke-width='{width}'/>"
         )
+
+    def pair(rim: str, width: float, r: int) -> str:
+        return dot(c["T"], rim, width, r, 9) + dot(c["CT"], rim, width, r, 21)
 
     q = CROSS_RADIUS
     cross = "".join(
         f"<path d='M{15 - q} {15 - q}L{15 + q} {15 + q}M{15 - q} {15 + q}"
         f"L{15 + q} {15 - q}' stroke='{colour}' stroke-width='{width}'/>"
-        for width, colour in ((5, "#000"), (3, c["T"]))
+        for width, colour in ((CROSS_EDGE_WIDTH, CROSS_EDGE), (CROSS_WIDTH, c["T"]))
     )
     symbols = [
-        (dot(c["T"], "#111", 1.5, DOT_RADIUS - 1), KEYS_FI["T"]),
-        (dot(c["CT"], "#111", 1.5, DOT_RADIUS - 1), KEYS_FI["CT"]),
-        (dot(c["T"], "#fff", 2, DOT_RADIUS), KEYS_FI["own"].format(team=team)),
+        (dot(c["T"], "none", 0, DOT_RADIUS), KEYS_FI["T"]),
+        (dot(c["CT"], "none", 0, DOT_RADIUS), KEYS_FI["CT"]),
+        (
+            pair(OWN_RIM, OWN_RIM_WIDTH, DOT_RADIUS),
+            KEYS_FI["own"].format(team=team),
+        ),
+        (
+            pair(OPPONENT_RIM, OPPONENT_RIM_WIDTH, OPPONENT_DOT_RADIUS),
+            KEYS_FI["foe"],
+        ),
         (cross, KEYS_FI["dead"]),
-        (dot(_rgb(SMOKE_FILL), c["T"], 2, SMOKE_RADIUS), KEYS_FI["smoke"]),
-        (dot(_rgb(FIRE_FILL), c["T"], 2, REPLAY_FIRE_RADIUS), KEYS_FI["fire"]),
-        (dot(_rgb(FLASH_FILL), "#fff", 2, FLASH_RADIUS), KEYS_FI["flash"]),
-        (dot("none", _rgb(FIRE_FILL[:3]), 3, HE_RADIUS), KEYS_FI["he"]),
+        (dot(_rgb(SMOKE_FILL), c["T"], GRENADE_RIM_WIDTH, SMOKE_RADIUS),
+         KEYS_FI["smoke"]),
+        (dot(_rgb(FIRE_FILL), c["T"], GRENADE_RIM_WIDTH, FIRE_RADIUS),
+         KEYS_FI["fire"]),
+        (dot(_rgb(FLASH_FILL), FLASH_RIM, GRENADE_RIM_WIDTH, FLASH_RADIUS),
+         KEYS_FI["flash"]),
+        (dot("none", _rgb(FIRE_FILL[:3]), HE_WIDTH, HE_RADIUS), KEYS_FI["he"]),
     ]
     return (
         "<div class='keys'>"
         + "".join(
-            f"<span class='key'>{_symbol(svg)}{words}</span>"
+            f"<span class='key'>{_symbol(svg)}{html.escape(words)}</span>"
             for svg, words in symbols
         )
         + "</div>"
@@ -1030,11 +1136,16 @@ def _legend(
     """The drawn row, then every rule in short sentences in a closed
     ``<details>`` (the lead's decision 7). The rules are the report's;
     ``step`` is the replays' step as written, ``None`` when no round
-    replays, and then the replay's sentence is left out."""
+    replays, and then the replay's sentence is left out. ``undated`` says
+    the order is not the dates' (decision 24)."""
     grid = rules.sample_seconds
+    examples = EXAMPLES_UNDATED_FI if undated else EXAMPLES_DATED_FI
     values = {
         "patterns": SUMMARY_PATTERNS,
-        "rounds": rules.rounds_per_block,
+        "floor": PATTERN_MIN_ROUNDS,
+        "examples": examples.format(rounds=rules.rounds_per_block),
+        "newest": RECENCY_NEWEST_INCLUDED,
+        "not_newest": RECENCY_NEWEST_ABSENT,
         "last": seconds_label(grid[-1]) if grid else "?",
         "first": seconds_label(grid[0]) if grid else "?",
         "interval": (
@@ -1046,6 +1157,11 @@ def _legend(
         ),
         "died": SITE_DIED_FI.strip(" ()").format(died="N"),
         "arrow": ROUTE_ARROW,
+        "back": ROUTE_RETURN,
+        "coarse": ROUTE_COARSE_MARK.strip(" ()"),
+        "inferred": ROUTE_INFERRED_MARK.strip(" ()"),
+        "no_callout": ROUTE_NO_CALLOUT_MARK.strip(" ()"),
+        "unknown": _capitalise(UNKNOWN_AREA),
         "dead": ROUTE_DIED,
         "later": LATER_FI.split(" ", 1)[0],
         "exploded": BOMB_FI["exploded"],
@@ -1053,10 +1169,11 @@ def _legend(
         "picture": seconds_label(rules.picture_seconds),
         "before": seconds_label(rules.before_death_seconds),
         "grenades": ", ".join(_grenade(g) for g in rules.grenades),
+        "flash": GRENADE_TYPE_FI["flashbang"],
         "step": step,
         "dwell": seconds_label(rules.floor_dwell_seconds),
         "burst": seconds_label(rules.burst_seconds),
-        "names": REPLAY_NAMES_FI,
+        "names": f'"{REPLAY_NAMES_FI}"',
         "team": team,
     }
     sentences = [text.format(**values) for text in DETAILS_FI]
@@ -1065,7 +1182,7 @@ def _legend(
     if undated:
         sentences.append(LEGEND_UNDATED_FI)
     return (
-        _keys(html.escape(team))
+        _keys(team)
         + f"<details class='legend'><summary>{DETAILS_TITLE_FI}</summary><ul>"
         + "".join(f"<li>{html.escape(text)}</li>" for text in sentences)
         + "</ul></details>"
@@ -1140,11 +1257,22 @@ def render_short_report(report: Report, images: Mapping[str, bytes]) -> str | No
             "flash": _rgb(FLASH_FILL),
             "r": {
                 "dot": DOT_RADIUS,
+                "opp": OPPONENT_DOT_RADIUS,
                 "cross": CROSS_RADIUS,
                 "smoke": SMOKE_RADIUS,
-                "fire": REPLAY_FIRE_RADIUS,
+                "fire": FIRE_RADIUS,
                 "he": HE_RADIUS,
                 "flash": FLASH_RADIUS,
+            },
+            # The rims and widths (decision 14): the legend's row and the
+            # picture read the same names.
+            "st": {
+                "own": [OWN_RIM, OWN_RIM_WIDTH],
+                "opp": [OPPONENT_RIM, OPPONENT_RIM_WIDTH],
+                "cross": [CROSS_EDGE, CROSS_EDGE_WIDTH, CROSS_WIDTH],
+                "grenade": GRENADE_RIM_WIDTH,
+                "flash": FLASH_RIM,
+                "he": HE_WIDTH,
             },
         }
         out.append(

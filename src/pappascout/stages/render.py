@@ -632,8 +632,11 @@ def _params_hash(settings: ReportSettings) -> str:
     (:func:`~pappascout.render.short_format_digest`). The rest of the
     program's side is not covered: :mod:`pappascout.render.view` picks every
     row and every wording of the Markdown, and the short report also writes
-    with ``view``'s parts (``SHORT_REPORT_VIEW_PARTS``) and draws with
-    ``report.json``'s projection (``PictureFit.pixel``); changing any of them
+    with ``view``'s parts (``SHORT_REPORT_VIEW_PARTS``), since Story 5.3
+    selects and words its block summaries with ``view``'s public helpers
+    (``block_thresholds``, ``claim_tail``, ``pattern_min_rounds``,
+    ``players_text``, ``rounds_text``), and draws with ``report.json``'s
+    projection (``PictureFit.pixel``); changing any of them
     shows up in this hash not at all -- two reports with identical manifests
     are therefore no proof that they came from the same code. A
     stale report still cannot get out, because this stage is never skipped on

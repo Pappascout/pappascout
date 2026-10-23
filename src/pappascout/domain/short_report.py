@@ -4,7 +4,8 @@ The product owner's short report shows, per map, side and buy type, three
 example rounds, chosen round-robin over the block's maps in the map's demo
 order (newest match first, undated demos after the dated ones by their id):
 the latest round of each map, then the next-latest, newest map first
-(Story 5.3), shown in that order with the later round first inside a demo:
+(Story 5.3), shown in the demo order with the later round first inside a
+demo:
 one line saying where the round went, and one picture of both teams at one
 moment. This module picks those rounds and derives the
 line's parts and the picture's marks, and ``aggregate`` writes them into

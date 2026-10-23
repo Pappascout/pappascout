@@ -58,7 +58,7 @@ from pappascout.render.short import (
     DOT_RADIUS,
     FLASH_RADIUS,
     HE_RADIUS,
-    REPLAY_FIRE_RADIUS,
+    FIRE_RADIUS,
     REPLAY_GRENADE_CODE,
     REPLAY_NAMES_FI,
     SIDE_COLOUR,
@@ -1300,11 +1300,11 @@ def test_the_legend_states_the_replays_rules(tmp_path: Path) -> None:
     assert "Aukon yli piste on lähimmässä havaitussa kohdassa" in page
     assert "viimeiseen kohtaan, jossa pelaaja nähtiin elossa" in page
     assert "kuvan ulkopuolinen piste on kuvan reunassa" in page
-    assert "HE ja flash näkyvät 0,5 s (piirtosääntö)" in page
-    assert f"{REPLAY_NAMES_FI} näyttää" in page
+    assert "HE ja valo näkyvät 0,5 s (piirtosääntö)" in page
+    assert f"Valinta &quot;{REPLAY_NAMES_FI}&quot; näyttää" in page
     assert "Yksi toisto kerrallaan" in page
     # Story 5.3: the HE and the flash are drawn in the legend's row.
-    assert "</svg>HE</span>" in page and "</svg>flash</span>" in page
+    assert "</svg>HE</span>" in page and "</svg>valo</span>" in page
     legend = _legend(RULES, undated=False, team="X", step=None)
     assert "Toisto:" not in legend
     # The picture's fire rule says what the parse can know: no burn matched.
@@ -1464,8 +1464,8 @@ def test_the_legend_prints_the_step_to_two_decimals(tmp_path: Path) -> None:
 
 def test_the_replays_fire_is_not_the_size_of_a_dot(tmp_path: Path) -> None:
     blob = _blob(_page(tmp_path))
-    assert blob["r"]["fire"] == REPLAY_FIRE_RADIUS != blob["r"]["dot"]
-    assert REPLAY_FIRE_RADIUS != DOT_RADIUS
+    assert blob["r"]["fire"] == FIRE_RADIUS != blob["r"]["dot"]
+    assert FIRE_RADIUS != DOT_RADIUS
 
 
 def test_a_replay_on_a_floor_its_picture_lacks_is_refused(tmp_path: Path) -> None:
