@@ -427,8 +427,8 @@ def test_the_refusal_names_the_change_and_not_only_the_version(
     save rounds' routes, 18.0.0 the callouts every statistic is counted
     under, 19.0.0 a game area's parts, 20.0.0 the pistol block's routes,
     21.0.0 the default block's, 22.0.0 the short report, 23.0.0 its rounds'
-    replays, 24.0.0 the area level, and the assertion follows the sentence
-    rather than outliving it.
+    replays, 24.0.0 the area level, 25.0.0 the example rounds' round-robin,
+    and the assertion follows the sentence rather than outliving it.
     """
     archive = build_archive(tmp_path)
     path = archive.report_json(TEAM_KEY)
@@ -440,10 +440,11 @@ def test_the_refusal_names_the_change_and_not_only_the_version(
         run(archive)
     message = str(excinfo.value)
     assert REPORT_SCHEMA_CHANGE in message
-    # The phrase and not the bare word: 24.0.0's sentence names the area
-    # twice, and a sentence still about 23.0.0's replay kept "area" out.
-    assert "read at the area level" in message
-    assert "area" not in message.replace(REPORT_SCHEMA_CHANGE, "")
+    # The phrase and not a bare word: 25.0.0's sentence is about the short
+    # report's example rounds, and a sentence still about 24.0.0's area
+    # level kept "round-robin" out.
+    assert "example rounds round-robin" in message
+    assert "round-robin" not in message.replace(REPORT_SCHEMA_CHANGE, "")
 
 
 def test_a_newer_report_is_not_described_as_an_older_one(

@@ -1295,19 +1295,20 @@ def test_a_players_name_cannot_close_the_script_it_travels_in(
 def test_the_legend_states_the_replays_rules(tmp_path: Path) -> None:
     page = _page(tmp_path)
     assert "sijainnit 0,25 s välein, ja piste liikkuu niiden välillä suoraan" in page
-    assert "(viivaa ei piirretä)" in page
-    assert "kerroksesta toiseen piste hyppää eikä liu&#x27;u" in page
+    assert "Kerroksesta toiseen piste hyppää" in page
     assert "alle 1 s käynti toisessa kerroksessa piirretään ympäröivään" in page
-    assert "Aukon yli piste näkyy lähimmässä havaitussa kohdassa" in page
+    assert "Aukon yli piste on lähimmässä havaitussa kohdassa" in page
     assert "viimeiseen kohtaan, jossa pelaaja nähtiin elossa" in page
-    assert "kuvan ulkopuolinen piste piirretään kuvan reunaan" in page
-    assert "oranssi rengas = HE" in page and "valkoinen välähdys" in page
-    assert "räjähdyskohdassa 0,5 s ajan (piirtosääntö" in page
+    assert "kuvan ulkopuolinen piste on kuvan reunassa" in page
+    assert "HE ja flash näkyvät 0,5 s (piirtosääntö)" in page
     assert f"{REPLAY_NAMES_FI} näyttää" in page
-    assert "toisen käynnistäminen pysäyttää edellisen" in page
-    assert "Toisto:" not in _legend(RULES, undated=False)
+    assert "Yksi toisto kerrallaan" in page
+    # Story 5.3: the HE and the flash are drawn in the legend's row.
+    assert "</svg>HE</span>" in page and "</svg>flash</span>" in page
+    legend = _legend(RULES, undated=False, team="X", step=None)
+    assert "Toisto:" not in legend
     # The picture's fire rule says what the parse can know: no burn matched.
-    assert "tuli, johon ei osunut yhtään syttymistä" in _legend(RULES, undated=False)
+    assert "tuli, johon ei osunut yhtään syttymistä" in legend
 
 
 def test_the_replay_legend_reads_its_numbers_from_the_report(
@@ -1322,7 +1323,7 @@ def test_the_replay_legend_reads_its_numbers_from_the_report(
         rules={"floor_dwell_seconds": 2.0, "burst_seconds": 0.75},
     )
     assert "sijainnit demon oman jäsennysaskeleen välein" in page
-    assert "alle 2 s käynti" in page and "räjähdyskohdassa 0,75 s ajan" in page
+    assert "alle 2 s käynti" in page and "näkyvät 0,75 s" in page
 
 
 def test_the_names_toggle_is_off_by_default_and_the_slider_is_stepless(

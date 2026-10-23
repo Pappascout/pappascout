@@ -231,6 +231,7 @@ __all__ = [
     "build_view",
     "round_list_demo_ids",
     "block_min_rounds",
+    "block_thresholds",
     "pattern_min_rounds",
     "rounds_text",
     "record_text",
@@ -247,7 +248,13 @@ __all__ = [
 #: module-alias attributes alike -- to exactly this list.
 SHORT_REPORT_VIEW_PARTS: tuple[str, ...] = (
     "_Flags",
+    "_block_states_matches",
     "_grenade",
+    "_map_states_recency",
+    "_pattern_path",
+    "_pattern_size",
+    "_printed_patterns",
+    "_repetition_requirement",
     "_route_place_label",
 )
 
@@ -1852,6 +1859,28 @@ def pattern_min_rounds(report: Report) -> int | None:
         A positive number of rounds, or ``None`` if there was no value.
     """
     return _threshold_int(report, "small_sample_rounds")
+
+
+def block_thresholds(
+    report_type: RoundTypeReport, threshold: int | None
+) -> tuple[int | None, int]:
+    """The block's own threshold and the ``min_n`` its rows are filtered at.
+
+    On a protected round type (not in :data:`PATTERN_ROUND_TYPES`) every
+    observation is written: no block threshold, ``min_n`` 1. On every other
+    type only the repeating ones, at the report's threshold capped by this
+    block's own round count (:func:`block_min_rounds`); ``min_n`` is 1 when
+    the report had no threshold. One helper, because the long report's block
+    (:func:`_round_type_view`) and the short report's summary (Story 5.3,
+    :mod:`pappascout.render.short`) must select at the same number.
+
+    Returns:
+        ``(block_threshold, min_n)``.
+    """
+    if report_type.round_type not in PATTERN_ROUND_TYPES:
+        return None, 1
+    block_threshold = block_min_rounds(threshold, report_type.sample.rounds)
+    return block_threshold, block_threshold if block_threshold is not None else 1
 
 
 def block_min_rounds(threshold: int | None, rounds: int) -> int | None:
@@ -3580,6 +3609,54 @@ def _round_set(pattern: RoutePattern) -> set[tuple[str, int]]:
     return {(entry.map_demo_id, entry.round_no) for entry in pattern.rounds}
 
 
+def _printed_patterns(
+    patterns: Sequence[RoutePattern], min_n: int
+) -> list[RoutePattern]:
+    """The patterns a block prints, in the model's order: those of at least
+    ``min_n`` rounds, less a moved path whose every round is among a moved
+    extension's (:func:`_route_pattern_lines` states both rules). Selection
+    only; the short report's summary (Story 5.3) reads the same list."""
+    recurring = [p for p in patterns if p.n >= min_n]
+    return [
+        pattern
+        for pattern in recurring
+        if not any(
+            not pattern.stayed
+            and not other.stayed
+            and _extends(other, pattern)
+            and _round_set(pattern) <= _round_set(other)
+            for other in recurring
+        )
+    ]
+
+
+def _pattern_path(
+    pattern: RoutePattern,
+    flags: _Flags,
+    escape: Callable[[str | None], str] | None = None,
+) -> str:
+    """A pattern's places as its row names them, joined by the arrow."""
+    return f" {ROUTE_ARROW} ".join(
+        _route_place_label(
+            place.area,
+            place.flag,
+            place.alternates_with,
+            place.alternates_flag,
+            flags,
+            escape=escape,
+        )
+        for place in pattern.path
+    )
+
+
+def _pattern_size(pattern: RoutePattern) -> tuple[int, bool]:
+    """The group's largest size over the pattern's rounds, and whether it
+    varied -- read off the rounds the model carries
+    (:attr:`~pappascout.domain.report.RoutePatternRound.players`)."""
+    counts = {entry.players for entry in pattern.rounds}
+    return max(counts), len(counts) > 1
+
+
 def _route_pattern_lines(
     report_type: RoundTypeReport,
     min_n: int,
@@ -3655,33 +3732,13 @@ def _route_pattern_lines(
     """
     if patterns is None:
         patterns = report_type.route_patterns
-    recurring = [p for p in patterns if p.n >= min_n]
-    printed = [
-        pattern
-        for pattern in recurring
-        if not any(
-            not pattern.stayed
-            and not other.stayed
-            and _extends(other, pattern)
-            and _round_set(pattern) <= _round_set(other)
-            for other in recurring
-        )
-    ]
+    printed = _printed_patterns(patterns, min_n)
     lines: list[Line] = []
     for pattern in printed:
-        path = f" {ROUTE_ARROW} ".join(
-            _route_place_label(
-                place.area,
-                place.flag,
-                place.alternates_with,
-                place.alternates_flag,
-                flags,
-            )
-            for place in pattern.path
-        )
-        counts = {entry.players for entry in pattern.rounds}
-        players = players_text(max(counts))
-        if len(counts) > 1:
+        path = _pattern_path(pattern, flags)
+        most, varied = _pattern_size(pattern)
+        players = players_text(most)
+        if varied:
             players = f"{ROUTE_PATTERN_PEAK} {players}"
         if pattern.stayed:
             players = f"{players} {ROUTE_PATTERN_STAYED}"
@@ -3781,12 +3838,7 @@ def _round_type_view(
     filtered = report_type.round_type in PATTERN_ROUND_TYPES
     rounds = report_type.sample.rounds
     dropped_before = flags.dropped
-    # On a protected round type every observation is written (min_n = 1); on
-    # every other type only the repeating ones. The threshold comes from the
-    # report, not from here, and the cap comes from this block's own round
-    # count (:func:`block_min_rounds`).
-    block_threshold = block_min_rounds(threshold, rounds) if filtered else None
-    min_n = block_threshold if block_threshold is not None else 1
+    block_threshold, min_n = block_thresholds(report_type, threshold)
     # **The label and the note are about a rule that can really drop
     # something.** At a capped threshold of 1 -- a one-round block -- the
     # filter demands nothing: every observation in it was made on every

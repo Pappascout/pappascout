@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import base64
 import hashlib
+import html as html_module
 import io
 import json
 import os
@@ -36,7 +37,11 @@ from pappascout.domain.report import (
     PictureFloor,
     PlayedMap,
     Report,
+    RoundTypeReport,
+    RoutePattern,
+    RoutePatternRound,
     RoutePlace,
+    Sample,
     ShortDeath,
     ShortGrenade,
     ShortGroup,
@@ -47,6 +52,7 @@ from pappascout.domain.report import (
     ShortSpot,
     ShortUtility,
     ShortWay,
+    SideReport,
 )
 from pappascout.domain.report import ROUTE_PATTERN_ROUND_TYPES
 from pappascout.domain.schemas import BURSTS, TRACKS
@@ -62,8 +68,20 @@ from pappascout.errors import PappascoutError
 from pappascout.render import short_format_digest
 from pappascout.render import view as view_module
 from pappascout.render.short import (
+    _REPLAY_JS,
     BLOCK_FI,
+    CROSS_RADIUS,
+    DETAILS_FI,
     DIRECT_FI,
+    DOT_RADIUS,
+    FIRE_FILL,
+    FLASH_FILL,
+    FLASH_RADIUS,
+    HE_RADIUS,
+    REPLAY_FIRE_RADIUS,
+    SMOKE_FILL,
+    SMOKE_RADIUS,
+    SUMMARY_PATTERNS,
     IMAGE_MISSING_FI,
     NO_IMAGE_FI,
     NO_SAMPLE_FI,
@@ -75,7 +93,9 @@ from pappascout.render.short import (
     _map_section,
     _picture,
     _place,
+    _rgb,
     _round_meta,
+    _summary,
     image_problem,
     render_short_report,
 )
@@ -362,8 +382,8 @@ def test_a_site_player_is_counted_by_his_last_way_in_only() -> None:
         (None, 1),
     ]
     assert _line(s) == (
-        f"A-sitelle 12 s: 2 Squeaky, 1 {DIRECT_FI} · "
-        "1 Outside -> Garage, 1 ilman reittiä"
+        f"A-sitelle 12 s, 3 pelaajaa: 2 Squeaky kautta · 1 {DIRECT_FI}. "
+        "Muut: 1 Outside -> Garage · 1 ilman reittiä."
     )
 
 
@@ -372,7 +392,7 @@ def test_a_dead_players_sample_on_the_site_is_no_entry() -> None:
         tick("a", 18.0, "BombsiteA", alive=False)
     ]
     s = one([row("pistol")], ticks)
-    assert s.sites == [] and _line(s).startswith("ei sitellä 18 s mennessä · ")
+    assert s.sites == [] and _line(s).startswith("Ei sitellä 18 s mennessä. ")
 
 
 def test_a1_a_death_after_the_last_sample_is_no_site_entry() -> None:
@@ -391,14 +411,17 @@ def test_a1_a_death_after_the_last_sample_is_no_site_entry() -> None:
     # A is reached by a sample, so the later death there is no later site.
     assert s.later == []
     assert _line(s) == (
-        "A-sitelle 15 s: 1 Squeaky (1 kuoli) · 1 Lobby -> kuoli BombsiteA"
+        "A-sitelle 15 s, 1 pelaaja: 1 Squeaky kautta (1 kuoli). "
+        "Muut: 1 Lobby -> kuoli BombsiteA."
     )
 
 
 def test_a_player_who_died_after_the_last_sample_reads_kuoli() -> None:
     ticks = path("a", "TSpawn", "Lobby", "Mid", "Mid", "Mid")
     s = one([row("pistol")], ticks, deaths=[own_death("a", 40.0, "Garage")])
-    assert _line(s) == "ei sitellä 18 s mennessä · 1 Lobby -> kuoli Garage"
+    assert _line(s) == (
+        "Ei sitellä 18 s mennessä. Pelaajat: 1 Lobby -> kuoli Garage."
+    )
 
 
 def test_only_the_scouted_teams_deaths_count_in_the_line() -> None:
@@ -415,7 +438,9 @@ def test_groups_are_counted_and_ordered_by_size() -> None:
         + path("c", "TSpawn", "Outside", "Outside", "Outside", "Outside")
     )
     s = one([row("pistol")], ticks, deaths=[own_death("c", 10.0, "Garage")])
-    assert _line(s).endswith("2 Lobby -> Mid, 1 Outside -> kuoli Garage")
+    assert _line(s).endswith(
+        "Pelaajat: 2 Lobby -> Mid · 1 Outside -> kuoli Garage."
+    )
     assert [g.died for g in s.groups] == [False, True]
 
 
@@ -426,8 +451,8 @@ def test_two_sites_are_in_the_order_they_were_reached() -> None:
     )
     s = one([row("pistol")], ticks)
     assert [(x.site, x.seconds) for x in s.sites] == [("B", 15.0), ("A", 18.0)]
-    assert _line(s).startswith("B-sitelle 15 s: ")
-    assert "; A-sitelle 18 s: " in _line(s)
+    assert _line(s).startswith("B-sitelle 15 s, 1 pelaaja: ")
+    assert "; A-sitelle 18 s, 1 pelaaja: " in _line(s)
 
 
 def _split_site(tmp_path: Path):
@@ -476,13 +501,13 @@ def test_the_ct_line_is_where_they_stand_at_12_s_and_who_died() -> None:
               death("e", 30.0, side="CT", lineup=OWN, area="Ramp")]
     s = one([row("pistol", side="CT")], ticks, deaths=deaths)
     assert s.setup_seconds == 12.0
-    assert _line(s) == "12 s: 2 Ramp, 1 Heaven, 1 kuoli Mid"
+    assert _line(s) == "Asetelma 12 s: 2 Ramp · 1 Heaven · 1 kuoli Mid."
 
 
 def test_without_a_12_s_sample_the_ct_line_names_the_last_before_it() -> None:
     ticks = path("a", "CTSpawn", "Heaven", side="CT", grid=[6.0, 9.0])
     s = one([row("pistol", side="CT")], ticks)
-    assert s.setup_seconds == 9.0 and _line(s) == "9 s: 1 Heaven"
+    assert s.setup_seconds == 9.0 and _line(s) == "Asetelma 9 s: 1 Heaven."
 
 
 def test_the_opponent_is_not_in_the_ct_line() -> None:
@@ -490,7 +515,7 @@ def test_the_opponent_is_not_in_the_ct_line() -> None:
         "z", "TSpawn", "Ramp", "Ramp", "Ramp", lineup=FOE)
     deaths = [death("y", 8.0, side="T", lineup=FOE, area="Ramp")]
     s = one([row("pistol", side="CT")], ticks, deaths=deaths)
-    assert _line(s) == "12 s: 1 Heaven"
+    assert _line(s) == "Asetelma 12 s: 1 Heaven."
     assert len(s.alive) == 2
 
 
@@ -511,7 +536,7 @@ def test_the_line_names_own_smokes_and_fires_only() -> None:
     )
     bursts = [burst(4, 6.5, 12.0), burst(5, 7.0, 12.5)]
     s = one([row("pistol")], LOBBY, events=events, bursts=bursts)
-    assert _line(s).endswith(" · savu Garage ×2 · molotov Heaven · poltto Hut")
+    assert _line(s).endswith(". Savu: Garage ×2. Molotov: Heaven. Poltto: Hut.")
 
 
 @pytest.mark.parametrize(
@@ -701,20 +726,22 @@ def test_every_caption(fields, caption) -> None:
 @pytest.mark.parametrize(
     ("field", "value", "text"),
     [
-        ("picture_seconds", 11.0, "Kuvan hetki: 11 s freezetimen"),
-        ("picture_seconds", 11.0, "CT: sijainnit 11 s näytepisteessä"),
+        ("picture_seconds", 11.0, "Kuva: 11 s kohdalla"),
+        ("picture_seconds", 11.0, "CT-rivi: sijainnit 11 s kohdalla"),
         ("before_death_seconds", 2.5, "tai 2,5 s ennen kierroksen"),
         ("sample_seconds", [3.0, 6.0, 9.0], "Näytepisteet 3-9 s"),
         ("sample_seconds", [3.0, 6.0, 9.0], " 9 s asti"),
-        ("sample_interval_seconds", 2.0, " 2 sekunnin välein"),
-        ("rounds_per_block", 4, "lohkossa enintään 4 kierrosta"),
+        ("sample_seconds", [3.0, 6.0, 9.0], "pelaaja sitellä, elossa tai "
+         "kuolleena, 9 s mennessä"),
+        ("sample_interval_seconds", 2.0, "Näytepisteet 6-18 s 2 s välein."),
+        ("rounds_per_block", 4, "Esimerkkikierroksia enintään 4: "),
         ("grenades", ["smoke"], "Utility: omat (savu) "),
         ("grenades", ["smoke", "incendiary"], "Utility: omat (savu, poltto) "),
     ],
 )
 def test_the_legend_states_each_rule_from_the_report(field, value, text) -> None:
     rules = RULES.model_copy(update={field: value})
-    assert text in _legend(rules, undated=False)
+    assert text in _legend(rules, undated=False, team="X", step=None)
 
 
 def test_the_legend_states_the_game_recorded_windows_and_no_airburst_rule() -> None:
@@ -722,7 +749,7 @@ def test_the_legend_states_the_game_recorded_windows_and_no_airburst_rule() -> N
     the legend says the windows are the game's own, and of a fire left out
     only what the parse knows: no burn matched it (not that the game
     recorded none)."""
-    text = _legend(RULES, undated=False)
+    text = _legend(RULES, undated=False, team="X", step=None)
     assert "pelin omien tapahtumien mukaan" in text
     assert "tuli, johon ei osunut yhtään syttymistä" in text
     assert "ei kirjannut" not in text
@@ -730,13 +757,19 @@ def test_the_legend_states_the_game_recorded_windows_and_no_airburst_rule() -> N
 
 
 def test_the_legend_states_the_undated_order_only_when_it_applies() -> None:
-    assert "sekunnin välein" not in _legend(
-        RULES.model_copy(update={"sample_interval_seconds": None}), undated=False
+    uneven = _legend(
+        RULES.model_copy(update={"sample_interval_seconds": None}),
+        undated=False,
+        team="X",
+        step=None,
     )
-    assert "ilman päivämäärää" not in _legend(RULES, undated=False)
+    assert "Näytepisteet 6-18 s.<" in uneven and "välein" not in uneven
+    assert "Päiväämättömät" not in _legend(
+        RULES, undated=False, team="X", step=None
+    )
     assert (
-        "Demot ilman päivämäärää tulevat päivättyjen jälkeen demon tunnisteen "
-        "mukaan" in _legend(RULES, undated=True)
+        "Päiväämättömät demot tulevat päivättyjen jälkeen tunnisteen mukaan"
+        in _legend(RULES, undated=True, team="X", step=None)
     )
 
 
@@ -1019,8 +1052,8 @@ def test_the_blocks_print_in_the_long_reports_order() -> None:
     rounds = [short(round_type=t, round_no=n)
               for n, t in enumerate(["full", "half", "eco", "force", "pistol"], 1)]
     m = MapReport.model_construct(map_name="de_x", played_maps=[entry],
-                                  short_rounds=rounds, picture=None)
-    html = "\n".join(_map_section(m, {}, RULES, _collected(), {}))
+                                  short_rounds=rounds, picture=None, sides=[])
+    html = "\n".join(_map_section(m, {}, RULES, _collected(), {}, None))
     assert re.findall(r"<h4>(.*?)</h4>", html) == [
         "PISTOOLI", "FORCE TAKUT", "ECO TAKUT", "PUOLIOSTOT", "DEFAULT"
     ]
@@ -1157,13 +1190,17 @@ def test_a_map_without_a_picture_or_a_sample_says_so() -> None:
         (TWO_FLOORS, {}, IMAGE_MISSING_FI),
     ]:
         m = MapReport.model_construct(map_name="de_x", played_maps=[entry],
-                                      short_rounds=rounds, picture=picture)
-        html = "\n".join(_map_section(m, images, RULES, _collected(), {}))
+                                      short_rounds=rounds, picture=picture,
+                                      sides=[])
+        html = "\n".join(_map_section(m, images, RULES, _collected(), {}, None))
         assert html.count(f"Ei kuvia: {reason}") == 1
         assert html.count(f"Ei kuvaa: {NO_SAMPLE_FI}") == 1
     m = MapReport.model_construct(map_name="de_x", played_maps=[entry],
-                                  short_rounds=rounds[:1], picture=TWO_FLOORS)
-    html = "\n".join(_map_section(m, {"guide.png": _png()}, RULES, _collected(), {}))
+                                  short_rounds=rounds[:1], picture=TWO_FLOORS,
+                                  sides=[])
+    html = "\n".join(
+        _map_section(m, {"guide.png": _png()}, RULES, _collected(), {}, None)
+    )
     assert "<div class='cap'>Kuva 12 s</div>" in html
     assert html.count("Ei kierroksia: ") == 2  # once per side
 
@@ -1287,13 +1324,16 @@ def test_a1_a_death_on_the_site_by_the_last_sample_is_an_entry() -> None:
         "b", "TSpawn", "Lobby", "Mid", "Mid", "Mid")
     s = one([row("pistol")], ticks, deaths=[own_death("a", 12.34, "BombsiteA")])
     assert [(x.site, x.seconds) for x in s.sites] == [("A", 12.34)]
-    assert _line(s) == "A-sitelle 12,3 s: 1 Squeaky (1 kuoli) · 1 Lobby -> Mid"
+    assert _line(s) == (
+        "A-sitelle 12,3 s, 1 pelaaja: 1 Squeaky kautta (1 kuoli). "
+        "Muut: 1 Lobby -> Mid."
+    )
 
 
 def test_a2_no_site_is_said_by_the_rounds_own_last_sample() -> None:
     ticks = path("a", "TSpawn", "Lobby", "Mid", grid=[6.0, 9.0, 12.0])
     s = one([row("pistol")], ticks)
-    assert _line(s) == "ei sitellä 12 s mennessä · 1 Lobby -> Mid"
+    assert _line(s) == "Ei sitellä 12 s mennessä. Pelaajat: 1 Lobby -> Mid."
 
 
 def test_a3_after_the_last_sample_a_site_is_said_as_later() -> None:
@@ -1311,8 +1351,8 @@ def test_a3_after_the_last_sample_a_site_is_said_as_later() -> None:
     s = one([row("pistol")], ticks, deaths=deaths)
     assert [(x.site, x.seconds) for x in s.later] == [("A", 35.0), ("B", 40.0)]
     assert _line(s) == (
-        "ei sitellä 18 s mennessä · myöhemmin A-sitellä 35 s · "
-        "myöhemmin B-sitellä 40 s · 1 Lobby -> kuoli BombsiteB"
+        "Ei sitellä 18 s mennessä. Myöhemmin A-sitellä 35 s. "
+        "Myöhemmin B-sitellä 40 s. Pelaajat: 1 Lobby -> kuoli BombsiteB."
     )
 
 
@@ -1325,8 +1365,8 @@ def test_a3_a_kill_from_a_site_before_the_last_sample_is_not_later() -> None:
 @pytest.mark.parametrize(
     ("side", "reason", "bomb", "text"),
     [
-        ("T", "bomb_exploded", "exploded", "pommi räjähti"),
-        ("T", "bomb_defused", "defused", "pommi purettiin"),
+        ("T", "bomb_exploded", "exploded", "Pommi räjähti"),
+        ("T", "bomb_defused", "defused", "Pommi purettiin"),
         ("T", "t_killed", None, None),
         ("T", None, None, None),
         ("CT", "bomb_exploded", None, None),
@@ -1339,7 +1379,9 @@ def test_a3_the_bomb_is_read_from_the_rounds_win_reason(
     s = one([row("pistol", side=side)], ticks, rounds=[round_row(reason)])
     assert s.bomb == bomb
     if text is not None:
-        assert _line(s) == f"ei sitellä 18 s mennessä · {text} · 1 Lobby -> Mid"
+        assert _line(s) == (
+            f"Ei sitellä 18 s mennessä. {text}. Pelaajat: 1 Lobby -> Mid."
+        )
 
 
 def test_a4_a_site_player_who_died_off_the_site_counts_as_dead() -> None:
@@ -1347,7 +1389,7 @@ def test_a4_a_site_player_who_died_off_the_site_counts_as_dead() -> None:
     on the site or off it: here at 40 s, in Garage."""
     ticks = path("a", "TSpawn", "Lobby", "Squeaky", "BombsiteA", "BombsiteA")
     s = one([row("pistol")], ticks, deaths=[own_death("a", 40.0, "Garage")])
-    assert _line(s) == "A-sitelle 15 s: 1 Squeaky (1 kuoli)"
+    assert _line(s) == "A-sitelle 15 s, 1 pelaaja: 1 Squeaky kautta (1 kuoli)."
 
 
 def test_a5_a_round_with_no_sample_keeps_its_dead() -> None:
@@ -1356,17 +1398,19 @@ def test_a5_a_round_with_no_sample_keeps_its_dead() -> None:
     deaths = [own_death("a", 10.0, "Garage"), own_death("b", 20.0, "BombsiteA")]
     s = one([row("pistol")], [], deaths=deaths)
     assert s.last_sample_seconds is None and s.sites == [] and s.later == []
-    assert _line(s) == "1 kuoli BombsiteA, 1 kuoli Garage"
+    assert _line(s) == "Pelaajat: 1 kuoli BombsiteA · 1 kuoli Garage."
 
 
 def test_a4_a6_the_legend_says_whose_deaths_and_when() -> None:
-    legend = _legend(RULES, undated=False)
+    legend = _legend(RULES, undated=False, team="X", step=None)
     assert "(N kuoli) = sitelle menneistä kuoli kierroksen aikana" in legend
-    assert "T:n kuolemat (kuoli) koko kierrokselta" in legend
-    assert "CT:n kuolemat (kuoli) siihen näytepisteeseen mennessä" in legend
-    assert "Myöhemmin = viimeisen näytepisteen jälkeen" in legend
+    assert "; T:n kuoli X = kuoli kierroksen aikana paikassa X" in legend
+    assert "; CT:n kuoli X = kuollut siihen mennessä" in legend
+    assert "Myöhemmin X-sitellä = 18 s jälkeen oma pelaaja kuoli" in legend
     assert "Pommi räjähti / purettiin = kierroksen voittotapa" in legend
-    assert "Kuolemat (kuoli) koko kierrokselta" not in legend
+    # Whose deaths and when differ by side: neither rule is said of both.
+    assert "; CT:n kuoli X = kuoli kierroksen aikana" not in legend
+    assert "; T:n kuoli X = kuollut siihen mennessä" not in legend
 
 
 def test_the_legend_with_no_sample_grid_says_so() -> None:
@@ -1375,8 +1419,10 @@ def test_the_legend_with_no_sample_grid_says_so() -> None:
             update={"sample_seconds": [], "sample_interval_seconds": None}
         ),
         undated=False,
+        team="X",
+        step=None,
     )
-    assert "Näytepisteet ?-? s;" in legend and " ? s asti" in legend
+    assert "Näytepisteet ?-? s." in legend and " ? s asti" in legend
 
 
 # -- Review round 3: the CT line --------------------------------------------------
@@ -1393,7 +1439,7 @@ def test_a_ct_killed_exactly_at_the_sample_point_is_dead_there() -> None:
         "b", "CTSpawn", "Mid", side="CT")
     deaths = [death("b", 12.0, side="CT", lineup=OWN, area="Mid")]
     s = one([row("pistol", side="CT")], ticks, deaths=deaths)
-    assert _line(s) == "12 s: 1 Heaven, 1 kuoli Mid"
+    assert _line(s) == "Asetelma 12 s: 1 Heaven · 1 kuoli Mid."
 
 
 def test_a_dead_cts_alive_sample_at_12_s_does_not_count_him_twice() -> None:
@@ -1401,7 +1447,7 @@ def test_a_dead_cts_alive_sample_at_12_s_does_not_count_him_twice() -> None:
     ticks = path("a", "CTSpawn", "Mid", "Mid", side="CT")
     deaths = [death("a", 10.0, side="CT", lineup=OWN, area="Mid")]
     s = one([row("pistol", side="CT")], ticks, deaths=deaths)
-    assert _line(s) == "12 s: 1 kuoli Mid"
+    assert _line(s) == "Asetelma 12 s: 1 kuoli Mid."
 
 
 def test_a_ct_sampled_dead_at_12_s_with_no_death_row_is_not_standing() -> None:
@@ -1409,14 +1455,14 @@ def test_a_ct_sampled_dead_at_12_s_with_no_death_row_is_not_standing() -> None:
         tick("a", 12.0, "Mid", side="CT", alive=False)
     ] + path("b", "CTSpawn", "Ramp", "Ramp", side="CT")
     s = one([row("pistol", side="CT")], ticks)
-    assert _line(s) == "12 s: 1 Ramp"
+    assert _line(s) == "Asetelma 12 s: 1 Ramp."
 
 
 def test_the_living_spots_come_before_the_dead_whatever_the_count() -> None:
     ticks = path("a", "CTSpawn", "Heaven", "Heaven", side="CT")
     deaths = [death(v, 8.0, side="CT", lineup=OWN, area="Mid") for v in "bc"]
     s = one([row("pistol", side="CT")], ticks, deaths=deaths)
-    assert _line(s) == "12 s: 1 Heaven, 2 kuoli Mid"
+    assert _line(s) == "Asetelma 12 s: 1 Heaven · 2 kuoli Mid."
 
 
 def test_the_ct_line_names_by_callout_and_split_position(tmp_path: Path) -> None:
@@ -1434,7 +1480,8 @@ def test_the_ct_line_names_by_callout_and_split_position(tmp_path: Path) -> None
     ]
     s = one([row("pistol", side="CT")], ticks, deaths=deaths, callouts=callouts)
     assert _line(s) == (
-        "12 s: 1 a box, 1 lobby, 1 kuoli Mid (pelin nimi), 1 kuoli a box"
+        "Asetelma 12 s: 1 a box · 1 lobby · 1 kuoli Mid (pelin nimi) · "
+        "1 kuoli a box."
     )
 
 
@@ -1612,3 +1659,439 @@ def test_the_finder_sees_imports_package_aliases_and_getattr(
     target = tmp_path / "m.py"
     target.write_text(source + "y = view_other._no\n", encoding="utf-8")
     assert _private_reads(target, "pappascout.render.view") == {found}
+
+
+# -- Story 5.3: the summary, the line's sentences, the drawn legend --------------
+#
+# The lead's decisions 1-10 of 2026-10-23 (spec-5-3-block-summary.md, its
+# sections "Lead decisions on phase 1" and "Lead decisions on his feedback").
+
+
+def _pattern(
+    path_: tuple[str, ...],
+    rounds: list[tuple[str, int, int]],
+    *,
+    stayed: bool = False,
+    newest: bool | None = True,
+) -> RoutePattern:
+    """A recurring route over ``(demo, round, players)``; a demo id that is
+    not composed is its own match (``selection.match_of``)."""
+    return RoutePattern(
+        path=[place(a) for a in path_],
+        stayed=stayed,
+        rounds=[
+            RoutePatternRound(map_demo_id=d, round_no=n, players=p)
+            for d, n, p in rounds
+        ],
+        newest=newest,
+    )
+
+
+def _block(
+    round_type: str,
+    rounds: int,
+    maps: int,
+    patterns=(),
+    area=(),
+    *,
+    small: bool | None = None,
+) -> RoundTypeReport:
+    """The block's fields the summary reads; nothing else is built."""
+    return RoundTypeReport.model_construct(
+        round_type=round_type,
+        sample=Sample.model_construct(rounds=rounds, matches=maps),
+        small_sample=rounds < 3 if small is None else small,
+        route_patterns=list(patterns),
+        area_route_patterns=list(area),
+    )
+
+
+def _summary_of(
+    block: RoundTypeReport,
+    *,
+    threshold: int | None = 3,
+    recency: bool = True,
+    side: str = "T",
+) -> tuple[str, list[str]]:
+    """The summary's head and its lines, as the reader sees them."""
+    text = _summary(block, threshold, recency, side)
+    (head,) = re.findall(r"<div class='head'>(.*?)</div>", text)
+    return html_module.unescape(head), [
+        html_module.unescape(item) for item in re.findall(r"<li>(.*?)</li>", text)
+    ]
+
+
+FORCE = [("d1", 5, 4), ("d2", 3, 3), ("d3", 7, 4), ("d3", 9, 4)]
+
+
+def test_the_summary_reads_count_first_one_route_per_line() -> None:
+    """Decision 8: the block named in words, its rounds and maps; then each
+    route as ``n/m kierroksella: <path>, <players>``, the maps where they
+    say something the rounds do not, and the recency mark."""
+    block = _block(
+        "force",
+        7,
+        4,
+        [
+            _pattern(("Lobby",), FORCE),
+            _pattern(
+                ("Lobby", "Squeaky"),
+                [("d1", 5, 1), ("d2", 3, 1), ("d3", 7, 1)],
+                stayed=True,
+                newest=False,
+            ),
+        ],
+    )
+    head, items = _summary_of(block)
+    assert head == "T-forcet: 7 kierrosta 4 kartasta"
+    assert items == [
+        "4/7 kierroksella: Lobby, jopa 4 pelaajaa yhdessä — 3/4 kartassa, "
+        "myös uusimmassa",
+        "3/7 kierroksella: Lobby -> Squeaky, 1 pelaaja jää sinne — 3/4 "
+        "kartassa, ei uusimmassa",
+    ]
+
+
+def test_the_summary_prints_what_the_long_report_prints_for_the_block() -> None:
+    """Decision 1: the summary's routes are the long report's own selection
+    -- its threshold, and a moved prefix hidden when every one of its rounds
+    is an extension's -- with the long report's numbers, never a recount."""
+    rounds3 = [("d1", 1, 3), ("d2", 2, 3), ("d3", 3, 3)]
+    block = _block(
+        "full",
+        9,
+        3,
+        [
+            _pattern(("Lobby",), rounds3),  # hidden: its extension's rounds
+            _pattern(("Lobby", "Ramp"), rounds3),
+            _pattern(("Outside",), [("d1", 4, 2), ("d2", 5, 2)]),  # 2 < 3
+            _pattern(
+                ("Hut",), [("d1", 6, 1), ("d2", 7, 1), ("d3", 8, 1)], stayed=True
+            ),
+        ],
+    )
+    lines, _ = view_module._route_pattern_lines(
+        block, 3, view_module._Flags(), matches=True, recency=True
+    )
+    long = [(c.n, c.m, c.text.split(",")[0]) for line in lines for c in line.claims]
+    _, items = _summary_of(block)
+    summary = [
+        (
+            int(i.split("/")[0]),
+            int(i.split("/")[1].split()[0]),
+            i.split(": ", 1)[1].split(",")[0],
+        )
+        for i in items
+    ]
+    assert summary == long == [(3, 9, "Lobby -> Ramp"), (3, 9, "Hut")]
+
+
+def test_the_summary_cuts_at_three_routes_and_says_where_the_rest_are() -> None:
+    patterns = [
+        _pattern((a,), [("d1", n, 2), ("d2", n + 10, 2), ("d3", n + 20, 2)])
+        for n, a in enumerate(["A1", "A2", "A3", "A4"], 1)
+    ]
+    _, items = _summary_of(_block("full", 9, 3, patterns))
+    assert len(items) == SUMMARY_PATTERNS + 1 == 4
+    assert items[-1] == "lisää reittejä pitkässä raportissa"
+    _, items = _summary_of(_block("full", 9, 3, patterns[:3]))
+    assert len(items) == 3 and "lisää" not in items[-1]
+
+
+def test_the_area_level_speaks_only_where_the_fine_level_prints_nothing() -> None:
+    area = [_pattern(("Yard",), [("d1", 1, 2), ("d2", 2, 2), ("d3", 3, 2)])]
+    fine = [_pattern(("Lobby",), [("d1", 1, 2), ("d2", 2, 2), ("d3", 3, 2)])]
+    _, items = _summary_of(_block("full", 9, 3, [], area))
+    assert items[0].startswith("3/9 kierroksella: Yard, ")
+    _, items = _summary_of(_block("full", 9, 3, fine, area))
+    assert [i.split(",")[0] for i in items] == ["3/9 kierroksella: Lobby"]
+
+
+@pytest.mark.parametrize(
+    ("round_type", "rounds", "maps", "line"),
+    [
+        ("half", 1, 1, "yksi kierros ei kerro toistoa"),
+        ("force", 3, 2, "ei samaa reittiä kaikilla 3 kierroksella"),
+        ("force", 4, 2, "ei samaa reittiä vähintään 3 kierroksella"),
+        # The pistol filters nothing; the model's floor of two rounds speaks.
+        ("pistol", 2, 2, "ei samaa reittiä kaikilla 2 kierroksella"),
+        ("pistol", 4, 4, "ei samaa reittiä vähintään 2 kierroksella"),
+    ],
+)
+def test_a_block_with_no_printed_route_says_why(
+    round_type, rounds, maps, line
+) -> None:
+    """Decision 5 and the lead's decision 2 on phase 1: a block is thin only
+    when no route prints, and then it says why, with its base."""
+    head, items = _summary_of(_block(round_type, rounds, maps))
+    assert items == [line]
+    assert f"{rounds} kierros" in head
+
+
+def test_a_two_round_block_keeps_its_route_and_is_marked_small() -> None:
+    """The lead's decision 2 on phase 1: a 2/2 route still prints (the long
+    report's threshold is capped at the block's rounds), marked."""
+    block = _block(
+        "eco", 2, 1, [_pattern(("Hell",), [("d1", 1, 3), ("d1", 2, 3)])]
+    )
+    head, items = _summary_of(block)
+    assert head == "T-ecot: 2 kierrosta 1 kartasta — pieni otanta"
+    assert items == ["2/2 kierroksella: Hell, 3 pelaajaa yhdessä — myös uusimmassa"]
+    head, _ = _summary_of(_block("eco", 7, 3, small=False))
+    assert "pieni otanta" not in head
+
+
+def test_the_pistol_head_says_one_round_from_each_map() -> None:
+    head, _ = _summary_of(_block("pistol", 4, 4), side="CT")
+    assert head == "CT-pistoolit: 4 kierrosta, 1 joka pelatusta kartasta (4 karttaa)"
+    head, _ = _summary_of(_block("pistol", 1, 1))
+    assert head == "T-pistoolit: 1 kierros 1 kartasta — pieni otanta"
+    # More pistols than maps (overtime's own): then said as counted.
+    head, _ = _summary_of(_block("pistol", 5, 4))
+    assert head == "T-pistoolit: 5 kierrosta 4 kartasta"
+
+
+def test_the_map_fraction_is_left_out_when_it_is_the_round_fraction() -> None:
+    """The long report's rule (``Claim.sample_text``): ``3/4 kartassa`` after
+    ``3/4 kierroksella`` says nothing new. A one-map block states no map
+    fraction at all (``_block_states_matches``)."""
+    pistol = [("d1", 1, 4), ("d2", 1, 4), ("d3", 1, 4)]
+    _, (item,) = _summary_of(_block("pistol", 4, 4, [_pattern(("Lobby",), pistol)]))
+    assert item == "3/4 kierroksella: Lobby, 4 pelaajaa yhdessä — myös uusimmassa"
+    one_map = [("d1", 1, 2), ("d1", 2, 2), ("d1", 3, 2)]
+    _, (item,) = _summary_of(_block("full", 7, 1, [_pattern(("Lobby",), one_map)]))
+    assert "kartassa" not in item
+
+
+@pytest.mark.parametrize(
+    ("recency", "newest", "mark"),
+    [
+        (True, True, " — myös uusimmassa"),
+        (True, False, " — ei uusimmassa"),
+        (True, None, ""),  # the order is not known
+        (False, True, ""),  # a map of one match states no mark
+    ],
+)
+def test_the_recency_mark_is_shown_only_where_the_map_states_one(
+    recency, newest, mark
+) -> None:
+    pattern = _pattern(
+        ("Lobby",), [("d1", 1, 2), ("d1", 2, 2), ("d1", 3, 2)], newest=newest
+    )
+    _, (item,) = _summary_of(_block("full", 7, 1, [pattern]), recency=recency)
+    assert item == "3/7 kierroksella: Lobby, 2 pelaajaa yhdessä" + mark
+
+
+def test_the_map_section_takes_the_recency_rule_from_the_map() -> None:
+    """``_map_states_recency``: a map of one match marks nothing, a map of
+    two marks every line it can."""
+    pattern = _pattern(("Lobby",), [("d1", 1, 2), ("d2", 2, 2), ("d2", 3, 2)])
+    block = _block("full", 7, 2, [pattern])
+    entry = PlayedMap(map_demo_id=DEMO, indexed=False, played_on=None,
+                      opponent=None)
+    for matches, marked in [(1, False), (2, True)]:
+        m = MapReport.model_construct(
+            map_name="de_x",
+            played_maps=[entry],
+            picture=None,
+            short_rounds=[short(round_type="full")],
+            sample=Sample.model_construct(matches=matches),
+            sides=[SideReport.model_construct(side="T", round_types=[block])],
+        )
+        text = "\n".join(_map_section(m, {}, RULES, _collected(), {}, 3))
+        assert ("myös uusimmassa" in text) is marked
+        assert "<div class='head'>T-täysostot: 7 kierrosta 2 kartasta</div>" in text
+
+
+# -- Story 5.3: the T line names its parts (decision 9) ----------------------------
+
+
+def test_a_sites_players_are_the_sum_of_its_ways() -> None:
+    site = ShortSite(
+        site="A",
+        seconds=24.0,
+        ways=[
+            ShortWay(way_in=place("Hut"), players=2),
+            ShortWay(way_in=None, players=1),
+        ],
+        died=3,
+    )
+    assert site.players == 3
+    with pytest.raises(ValueError, match="died than reached it"):
+        ShortSite(
+            site="A", seconds=24.0, ways=[ShortWay(way_in=None, players=1)], died=2
+        )
+
+
+def test_the_t_line_names_the_site_its_players_and_the_others() -> None:
+    s = short(
+        sites=[
+            ShortSite(
+                site="A",
+                seconds=36.0,
+                ways=[
+                    ShortWay(way_in=place("Hut"), players=2),
+                    ShortWay(way_in=None, players=1),
+                ],
+                died=1,
+            )
+        ],
+        groups=[
+            ShortGroup(
+                players=2, start=place("Lobby"), end=place("Ramp"), died=False
+            ),
+            ShortGroup(players=1, start=place("Outside"), end=None, died=False),
+        ],
+        utility=[
+            ShortUtility(grenade_type="smoke", place=place("Garage"), count=1)
+        ],
+    )
+    assert _line(s) == (
+        "A-sitelle 36 s, 3 pelaajaa: 2 Hut kautta · 1 suoraan (1 kuoli). "
+        "Muut: 2 Lobby -> Ramp · 1 Outside (viimeksi nähty siellä). "
+        "Savu: Garage."
+    )
+
+
+def test_a_one_place_player_is_said_to_be_last_seen_there() -> None:
+    """A player seen at one place only went nowhere the line can show: the
+    place is where he was last seen, said so, never read as a way."""
+    s = short(
+        groups=[
+            ShortGroup(players=1, start=place("Lobby"), end=None, died=False),
+            ShortGroup(
+                players=1, start=place("Lobby"), end=place("Lobby"), died=True
+            ),
+            ShortGroup(players=1, start=None, end=place("Mid"), died=True),
+        ]
+    )
+    assert _line(s) == (
+        "Ei sitellä 45 s mennessä. Pelaajat: 1 Lobby (viimeksi nähty siellä) "
+        "· 1 Lobby -> kuoli Lobby · 1 kuoli Mid."
+    )
+
+
+# -- Story 5.3: the drawn legend (decision 7) --------------------------------------
+
+
+def test_the_legend_draws_the_replays_symbols_with_the_replays_constants() -> None:
+    """Each symbol is drawn from the constants the replay draws with: the
+    radii, fills and rims of ``_REPLAY_JS`` (an opponent's dot one smaller
+    with a dark rim, the team's white-rimmed)."""
+    legend = _legend(RULES, undated=False, team="Tiimi <x>", step=None)
+    keys = {
+        words: svg
+        for svg, words in re.findall(
+            r"<span class='key'>(<svg.*?</svg>)(.*?)</span>", legend
+        )
+    }
+    red, blue = _rgb(SIDE_COLOUR["T"]), _rgb(SIDE_COLOUR["CT"])
+    q = CROSS_RADIUS
+    expected = {
+        "T": f"r='{DOT_RADIUS - 1}' fill='{red}' stroke='#111' stroke-width='1.5'",
+        "CT": f"r='{DOT_RADIUS - 1}' fill='{blue}' stroke='#111' "
+        "stroke-width='1.5'",
+        "Tiimi &lt;x&gt; (toistossa)": f"r='{DOT_RADIUS}' fill='{red}' "
+        "stroke='#fff' stroke-width='2'",
+        "kuollut": f"M{15 - q} {15 - q}L{15 + q} {15 + q}",
+        "savu": f"r='{SMOKE_RADIUS}' fill='{_rgb(SMOKE_FILL)}'",
+        "tuli": f"r='{REPLAY_FIRE_RADIUS}' fill='{_rgb(FIRE_FILL)}'",
+        "flash": f"r='{FLASH_RADIUS}' fill='{_rgb(FLASH_FILL)}' stroke='#fff'",
+        "HE": f"r='{HE_RADIUS}' fill='none' stroke='{_rgb(FIRE_FILL[:3])}' "
+        "stroke-width='3'",
+    }
+    assert list(keys) == list(expected)
+    for words, fragment in expected.items():
+        assert fragment in keys[words], words
+    # The rims the legend draws are the replay's own.
+    assert "R=D.r.dot-(o?0:1)" in _REPLAY_JS
+    assert "o?'#fff':'#111',o?2:1.5" in _REPLAY_JS
+
+
+def test_every_other_rule_is_in_a_closed_details() -> None:
+    legend = _legend(RULES, undated=True, team="X", step="0,25 s")
+    keys, details = legend.split("<details", 1)
+    assert details.startswith(
+        " class='legend'><summary>Miten tätä luetaan</summary>"
+    )
+    assert " open" not in details.split(">", 1)[0]
+    sentences = re.findall(r"<li>(.*?)</li>", details)
+    assert len(sentences) == len(DETAILS_FI) + 2  # the replay, the undated
+    # No sentence outside it, and the picture's moment only as its note.
+    assert "<li>" not in keys and "Kuva" not in keys
+    assert sum("Kuva: 12 s kohdalla" in x for x in sentences) == 1
+
+
+# -- Story 5.3: the example rounds, round-robin over the maps ----------------------
+
+
+def _robin(*demos: tuple[str, tuple[int, ...]]) -> list[tuple[str, int]]:
+    """The force block's shown rounds; ``demos`` newest first."""
+    rows = [row("force", n, demo=d) for d, ns in demos for n in ns]
+    ticks = [
+        t
+        for d, ns in demos
+        for n in ns
+        for t in path("a", "TSpawn", "Lobby", "Lobby", round_no=n, demo=d)
+    ]
+    order = {d: i for i, (d, _) in enumerate(demos)}
+    return [(s.map_demo_id, s.round_no) for s in build(rows, ticks, order=order)]
+
+
+def test_one_map_shows_its_three_latest_rounds() -> None:
+    assert _robin(("m1", (2, 5, 8, 11))) == [("m1", 11), ("m1", 8), ("m1", 5)]
+
+
+def test_three_maps_show_the_latest_round_of_each() -> None:
+    """Decision 3 on phase 1: the latest of each of the three latest maps,
+    newest map first -- never three rounds of one map (F7: 24 of 35)."""
+    shown = _robin(
+        ("m1", (3, 9, 12)), ("m2", (4, 6)), ("m3", (2, 7)), ("m4", (5,))
+    )
+    assert shown == [("m1", 12), ("m2", 6), ("m3", 7)]
+
+
+def test_two_maps_fill_up_from_the_newest_map() -> None:
+    assert _robin(("m1", (3, 9)), ("m2", (4, 6, 8))) == [
+        ("m1", 9),
+        ("m1", 3),
+        ("m2", 8),
+    ]
+    assert _robin(("m1", (3,)), ("m2", (4, 6, 8))) == [
+        ("m1", 3),
+        ("m2", 8),
+        ("m2", 6),
+    ]
+
+
+# -- Story 5.3: the 25.0.0 rise, meaning only --------------------------------------
+
+
+def test_a_24_0_0_report_is_refused_and_told_why(tmp_path: Path) -> None:
+    """25.0.0 changes what ``short_rounds`` means (round-robin), not its
+    shape: a 24.0.0 file still validates, so only the version gate refuses
+    it, with the sentence saying what changed."""
+    from test_report_model import _with_a_short_round, full_report
+
+    from pappascout.domain.report import REPORT_SCHEMA_CHANGE, REPORT_SCHEMA_VERSION
+    from pappascout.stages.render import read_report
+
+    data = json.loads(
+        (Path(__file__).parent / "data" / "schema_changes.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert REPORT_SCHEMA_VERSION == "25.0.0"
+    assert data["versions"]["25.0.0"] == []
+    assert "round-robin" in data["meaning_only"]["25.0.0"]
+    written = _with_a_short_round(full_report()).model_dump(mode="json")
+    written["schema_version"] = "24.0.0"
+    Report.model_validate(written)  # the old shape is the new one
+    path_ = tmp_path / "report.json"
+    path_.write_text(json.dumps(written), encoding="utf-8")
+    with pytest.raises(PappascoutError) as raised:
+        read_report(path_, written["team"]["key"])
+    assert "24.0.0" in str(raised.value)
+    assert REPORT_SCHEMA_CHANGE in str(raised.value)
+    assert REPORT_SCHEMA_CHANGE.startswith("Version 25.0.0 ")
+    assert "round-robin" in REPORT_SCHEMA_CHANGE

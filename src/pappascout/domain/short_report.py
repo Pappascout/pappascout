@@ -1,10 +1,12 @@
 """The short report's rounds (Story 5.1).
 
-The product owner's short report shows, per map, side and buy type, the
-three latest rounds -- the first three in the map's demo order (newest match
-first, undated demos after the dated ones by their id), and inside one demo
-the later round first: one line saying where the round went, and one picture
-of both teams at one moment. This module picks those rounds and derives the
+The product owner's short report shows, per map, side and buy type, three
+example rounds, chosen round-robin over the block's maps in the map's demo
+order (newest match first, undated demos after the dated ones by their id):
+the latest round of each map, then the next-latest, newest map first
+(Story 5.3), shown in that order with the later round first inside a demo:
+one line saying where the round went, and one picture of both teams at one
+moment. This module picks those rounds and derives the
 line's parts and the picture's marks, and ``aggregate`` writes them into
 ``report.json`` (:attr:`~pappascout.domain.report.MapReport.short_rounds`,
 with the rules in :attr:`~pappascout.domain.report.Report.short_report`), so
@@ -205,7 +207,8 @@ __all__ = [
 #: second list. The **order** the blocks print in is ``render``'s, its
 #: ``ROUND_TYPE_ORDER``, which ``domain`` may not import (the layering rule).
 SHORT_ROUND_TYPES: tuple[str, ...] = ROUTE_PATTERN_ROUND_TYPES
-#: His decision 4 of 2026-10-06: the three latest.
+#: His decision 4 of 2026-10-06: three rounds; since Story 5.3 chosen
+#: round-robin over the block's maps, newest map first.
 SHORT_ROUNDS_PER_BLOCK = 3
 #: His decision 2 of 2026-10-06: 12 s after freeze end ...
 PICTURE_SECONDS = 12.0
@@ -356,8 +359,9 @@ def short_rounds_for(
     track_steps: Mapping[str, float],
 ) -> list[ShortRound]:
     """One map's short rounds: per side (T, CT) and per
-    :data:`SHORT_ROUND_TYPES` type, the :data:`SHORT_ROUNDS_PER_BLOCK`
-    first in the demo order, the later round first inside a demo.
+    :data:`SHORT_ROUND_TYPES` type, :data:`SHORT_ROUNDS_PER_BLOCK` rounds
+    chosen round-robin over the block's maps (the module's docstring), shown
+    in the demo order, the later round first inside a demo.
 
     Args:
         rows: The map's ``CLASSIFIED`` rows (the scouted team's).
@@ -401,18 +405,36 @@ def short_rounds_for(
         if number is not None
     }
 
+    def order(r: Mapping[str, Any]) -> tuple:
+        """The demo order, newest first, the later round first in a demo."""
+        return _demo_place(demo_order, r["map_demo_id"]) + (-int(r["round_no"]),)
+
     shorts: list[ShortRound] = []
     for side in ("T", "CT"):
         for round_type in SHORT_ROUND_TYPES:
-            chosen = sorted(
+            # Story 5.3 (the lead's decision 3 on phase 1): round-robin over
+            # the block's maps, newest map first -- the latest round of each
+            # of the latest maps, then the next-latest, newest map first --
+            # so a block of three maps shows one round of each and a block
+            # of one map still shows SHORT_ROUNDS_PER_BLOCK. Shown in the
+            # demo order, the later round first inside a demo.
+            by_demo: dict[str, list[Mapping[str, Any]]] = {}
+            for r in sorted(
                 (
                     r
                     for r in rows
                     if r["side"] == side and r["round_type"] == round_type
                 ),
-                key=lambda r: _demo_place(demo_order, r["map_demo_id"])
-                + (-int(r["round_no"]),),
-            )[:SHORT_ROUNDS_PER_BLOCK]
+                key=order,
+            ):
+                by_demo.setdefault(r["map_demo_id"], []).append(r)
+            robin = [
+                demo_rows[k]
+                for k in range(SHORT_ROUNDS_PER_BLOCK)
+                for demo_rows in by_demo.values()
+                if k < len(demo_rows)
+            ]
+            chosen = sorted(robin[:SHORT_ROUNDS_PER_BLOCK], key=order)
             if not chosen:
                 continue
             outcome, paths = _round_paths(chosen, own_ticks, deaths, own, callouts)

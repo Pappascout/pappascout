@@ -576,7 +576,15 @@ __all__ = [
 #: area level*), so a default would read every older file as a block where
 #: nothing recurred, an observation nobody made. A 23.0.0 file is refused as
 #: missing the field.
-REPORT_SCHEMA_VERSION = "24.0.0"
+#:
+#: **25.0.0 (Story 5.3): the short report's example rounds -- meaning only.**
+#: :attr:`MapReport.short_rounds` is chosen round-robin over the block's maps
+#: (:func:`~pappascout.domain.short_report.short_rounds_for`), where 24.0.0
+#: took the block's three latest rounds, in 24 of 35 three-round blocks all
+#: from one map. No field changes, so a 24.0.0 file validates; the version
+#: gate refuses it, so it cannot render under a legend that states a rule its
+#: rounds were not chosen by.
+REPORT_SCHEMA_VERSION = "25.0.0"
 
 #: What the newest version changed, in one sentence, for the message a stage
 #: refuses an old ``report.json`` with.
@@ -603,10 +611,11 @@ REPORT_SCHEMA_VERSION = "24.0.0"
 #: English, like every other line the CLI prints (AD-11). It never reaches
 #: the report.
 REPORT_SCHEMA_CHANGE = (
-    "Version 24.0.0 carries the route patterns read at the area level beside "
-    "the fine places, where a part of a split of an area that is not coarse "
-    "reads as the area's own callout when no other area of the map writes its "
-    "callout; an older report has none, and this version refuses it."
+    "Version 25.0.0 chooses the short report's example rounds round-robin "
+    "over each block's maps, newest map first, where an older report took "
+    "the block's three latest rounds, often all from one map; this version "
+    "refuses an older report so that its rounds are not shown under a rule "
+    "they were not chosen by."
 )
 
 
@@ -3322,9 +3331,16 @@ class ShortSite(_Node):
     ways: list[ShortWay] = Field(min_length=1)
     died: int = Field(ge=0)
 
+    @property
+    def players(self) -> int:
+        """The players who reached the site (Story 5.3: the line states
+        them). **Derived, not a field**, for :attr:`RoutePattern.n`'s
+        reason: a stored count beside the list it counts is a second copy."""
+        return sum(way.players for way in self.ways)
+
     @model_validator(mode="after")
     def _check_the_dead_are_the_sites_players(self) -> ShortSite:
-        if self.died > sum(way.players for way in self.ways):
+        if self.died > self.players:
             raise ValueError("more of a site's players died than reached it")
         return self
 
