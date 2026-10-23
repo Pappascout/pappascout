@@ -8,16 +8,20 @@ and their result would depend on whose machine they were run on.
 
 from __future__ import annotations
 
+import ast
 import os
+import re
 from pathlib import Path
 
 import pytest
 
 from conftest import (
     ARCHIVE_ROOT,
+    CALIBRATION_SET,
     LEAKY_ENV_VARS,
     REAL_SETTINGS,
     _MACHINE_ROOT_SET,
+    calibration_demos,
 )
 from pappascout.archive.paths import ARCHIVE_ROOT_ENV_VAR, ArchivePaths
 from pappascout.domain.models import load_settings, secrets_env_path
@@ -137,3 +141,90 @@ def test_the_marked_tests_are_not_silently_skipped_on_this_machine() -> None:
         f"The archive root {ARCHIVE_ROOT} is not a directory, so the "
         "archive-dependent tests would skip even though the variable is set"
     )
+
+
+#: Calls that list a directory, whatever the receiver: pathlib's, ``os``'s
+#: and ``glob``'s.
+_LISTING_CALLS = {"glob", "rglob", "iglob", "iterdir", "listdir", "scandir", "walk"}
+
+#: A path string carrying a wildcard component -- the form a glob takes when
+#: polars or pyarrow expands it and no Python listing call is made.
+_WILDCARD = re.compile(r"(^|/)\*\*?(/|\.|$)")
+
+#: The gateways to the real archive: a module calling one reads it.
+_ARCHIVE_GATEWAYS = {"require_parsed", "require_replay"}
+
+
+def _call_name(call: ast.Call) -> str | None:
+    func = call.func
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+
+
+def _reads_the_archive(tree: ast.AST) -> bool:
+    return any(
+        isinstance(node, ast.Call) and _call_name(node) in _ARCHIVE_GATEWAYS
+        for node in ast.walk(tree)
+    )
+
+
+def _listings(tree: ast.AST) -> list[int]:
+    """The lines where the module lists a directory or names a wildcard path."""
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if (isinstance(node, ast.Call) and _call_name(node) in _LISTING_CALLS)
+        or (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and _WILDCARD.search(node.value)
+        )
+    )
+
+
+def test_the_listing_finder_sees_the_forms() -> None:
+    """The finder above is not vacuous: it sees the glob that turned the gate
+    red on 2026-10-23, the other listing calls and a polars wildcard, and
+    passes a demo's own path."""
+    source = "\n".join(
+        (
+            'sorted((root / "parsed").glob("*/ticks.parquet"))',
+            "list(root.iterdir())",
+            "os.listdir(root)",
+            'pl.scan_parquet(root / "parsed" / "*" / "ticks.parquet")',
+            'root / "parsed" / demo / "ticks.parquet"',
+        )
+    )
+    assert _listings(ast.parse(source)) == [1, 1, 2, 3, 4]
+
+
+def test_no_archive_test_lists_the_archive_past_the_calibration_set() -> None:
+    """A test module that reads the real archive lists no directory itself:
+    it reads the archive's demos through ``conftest.calibration_demos``
+    (Story 4.33).
+
+    A glob over ``parsed/`` reads whatever was scouted last: on 2026-10-23 a
+    new opponent's five demos turned 30 archive tests red by moving figures
+    measured on the demos before them. The modules are found by the call to
+    :func:`conftest.require_parsed` or :func:`conftest.require_replay`, not
+    listed, so a new archive test module is covered without an edit here;
+    the second assertion keeps that finding from going vacuous.
+    """
+    readers = {}
+    for path in sorted(Path(__file__).parent.glob("test_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        if _reads_the_archive(tree):
+            readers[path.name] = _listings(tree)
+    assert {name: lines for name, lines in readers.items() if lines} == {}
+    assert {
+        "test_calibration.py",
+        "test_finer_than_a_half_cell.py",
+        "test_replay.py",
+    } <= set(readers)
+    assert len(CALIBRATION_SET) == len(set(CALIBRATION_SET)), CALIBRATION_SET
+
+
+def test_a_missing_calibration_demo_fails_rather_than_skips(tmp_path: Path) -> None:
+    """Decision 3 of Story 4.33: a listed demo gone from the archive fails the
+    test that reads the set, so the set cannot shrink without a word."""
+    with pytest.raises(pytest.fail.Exception, match=re.escape(CALIBRATION_SET[0])):
+        calibration_demos(tmp_path)

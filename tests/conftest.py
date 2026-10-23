@@ -10,6 +10,7 @@ result would depend on the machine.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tomllib
@@ -386,6 +387,48 @@ def require_replay(*map_demo_ids: str) -> Path:
                     f"{map_demo_id}"
                 )
     return root
+
+
+#: The calibration set (Story 4.33): the map demos the archive tests read when
+#: they read "every demo of a map", from ``tests/data/calibration_set.json``.
+#:
+#: **A list, not a directory listing.** The callout table's measured figures
+#: and the archive pins were taken on these demos; a glob over ``parsed/``
+#: moved them every time a team was scouted (2026-10-23: five demos of a new
+#: opponent turned 30 archive tests red). A demo joins the set only by a
+#: change of the file, and the pins it moves are re-measured in that commit.
+CALIBRATION_SET: tuple[str, ...] = tuple(
+    json.loads(
+        (Path(__file__).parent / "data" / "calibration_set.json").read_text(
+            encoding="utf-8"
+        )
+    )["demos"]
+)
+
+
+def calibration_demos(root: Path) -> list[Path]:
+    """Every calibration-set demo's ``parsed/`` directory under ``root``.
+
+    The one way a test enumerates the archive: ``test_isolation`` fails a
+    test module that reads the real archive and lists a directory itself.
+
+    **A missing demo fails, it does not skip.** ``root`` comes from
+    :func:`require_parsed`, so the archive is there; a listed demo gone from
+    it would otherwise shrink the set without a word, and every figure would
+    be re-measured on fewer demos.
+    """
+    demos = [root / "parsed" / demo for demo in CALIBRATION_SET]
+    for demo in demos:
+        for name in REQUIRED_PARSED_TABLES:
+            if not (demo / f"{name}.parquet").is_file():
+                pytest.fail(
+                    f"The calibration set's demo {demo.name} has no "
+                    f"{name}.parquet in this archive ({demo}). Parse it "
+                    f"again (uv run pappascout parse {demo.name}), or take "
+                    "it out of tests/data/calibration_set.json and "
+                    "re-measure what that moves."
+                )
+    return demos
 
 
 #: A point cloud whose sites separate from each other: A is around cell 0 and

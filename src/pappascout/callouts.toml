@@ -542,7 +542,8 @@
 #                      a neighbour only when at least three moves were
 #                      observed. Living players, time sample points at most
 #                      3 s apart, every round and both sides, every demo of
-#                      the map. Measured 2026-09-26 and re-derived by
+#                      the map in the tests' calibration set. Measured
+#                      2026-09-26 and re-derived by
 #                      ``-m archive``, so it is a checked measurement and not
 #                      a copy.
 #   confidence, source, note -- as above.

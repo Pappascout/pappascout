@@ -1,0 +1,23 @@
+{
+  "note": "The calibration set (Story 4.33): the map demos the archive tests read. It is the archive's parsed/ as it stood before 2026-10-23 evening, derived once by listing parsed/*/ticks.parquet and leaving out the five demos of team 5db5912c4ba0e975 imported that evening. The callout table's measured figures and the archive pins were taken on these demos, so scouting a new team must not move them: a demo joins the set only by a deliberate change of this list, and the pins it moves are then re-measured in the same commit. A listed demo missing from the archive fails the archive tests.",
+  "fixed": "2026-10-23",
+  "demos": [
+    "1-4c98a93e-19da-4baa-8633-f0f8d2e9a809-0",
+    "1-4c98a93e-19da-4baa-8633-f0f8d2e9a809-1",
+    "1-59f69cad-5d14-47d5-85c5-805ecf208076-0",
+    "1-59f69cad-5d14-47d5-85c5-805ecf208076-1",
+    "1-63d01f95-4728-45d3-8f5a-d95ae1f58a79-0",
+    "1-63d01f95-4728-45d3-8f5a-d95ae1f58a79-1",
+    "1-79f71e00-1396-4f53-a0b4-782ee9742023-0",
+    "1-79f71e00-1396-4f53-a0b4-782ee9742023-1-1",
+    "1-83a63e1a-8156-48ba-b779-bd48630417e2-0",
+    "1-83a63e1a-8156-48ba-b779-bd48630417e2-1",
+    "1-a52ebff2-a23d-45eb-beb7-37271d96ddfd-1-1",
+    "ANCIENT_vs_RCAVE_VETERANS",
+    "Ancient_vs_kaljukostaja",
+    "Anubis_vs_ryhmarama",
+    "Nuke_vs_imuaijat",
+    "anubis_vs_RCAVE_VETERANS",
+    "inferno_vs_ryhmarama"
+  ]
+}

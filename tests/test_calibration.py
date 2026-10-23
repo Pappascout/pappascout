@@ -66,7 +66,7 @@ import polars as pl
 import pytest
 from pydantic import ValidationError
 
-from conftest import REAL_SETTINGS, require_parsed
+from conftest import REAL_SETTINGS, calibration_demos, require_parsed
 from pappascout.adapters.demo_parser import _armed_count
 from pappascout.archive.paths import ArchivePaths
 from pappascout.render import render_report
@@ -3969,15 +3969,14 @@ def _derived_neighbours(root: Path) -> dict[str, dict[str, int]]:
 
     ``saavutettavuus-mitattu-2026-09-26.md``'s method: living players, time
     sample points at most 3 s apart, every round and both sides, every
-    parsed demo of the map; a change of area is a move, counted both ways.
+    calibration-set demo of the map (``conftest.calibration_demos``); a change
+    of area is a move, counted both ways.
     """
     moves: dict[str, Counter] = defaultdict(Counter)
-    for ticks_path in sorted((root / "parsed").glob("*/ticks.parquet")):
-        map_name = pl.read_parquet(ticks_path.with_name("match.parquet"))[
-            "map_name"
-        ][0]
+    for demo in calibration_demos(root):
+        map_name = pl.read_parquet(demo / "match.parquet")["map_name"][0]
         rows = (
-            pl.read_parquet(ticks_path)
+            pl.read_parquet(demo / "ticks.parquet")
             .filter((pl.col("sample_kind") == "time") & pl.col("is_alive"))
             .sort(["round_no", "player_id", "sample_t_s"])
             .select(["round_no", "player_id", "sample_t_s", "area"])
@@ -4010,8 +4009,9 @@ def test_every_recorded_neighbour_count_is_the_archives_own() -> None:
     file has no moves and fails here, and so does an area the archive meets
     that the table forgot.
 
-    It is an observation and not a rule: importing a demo changes these
-    counts legitimately; the answer is to measure again and say so.
+    It is an observation and not a rule: adding a demo to the calibration
+    set changes these counts legitimately; the answer is to measure again and
+    say so. Importing one does not: the archive is read through the set.
     """
     root = require_parsed(*RECORDED_DEMOS)
     table = load_callouts(_real_settings().league.map_pool)
@@ -4073,14 +4073,12 @@ def _area_boxes(root: Path) -> dict[tuple[str, str], list[float]]:
     """
     wanted = {(claim["map"], claim["area"]) for claim in GUIDE_FIT["claims"]}
     frames: dict[str, list[pl.DataFrame]] = defaultdict(list)
-    for ticks_path in sorted((root / "parsed").glob("*/ticks.parquet")):
-        map_name = pl.read_parquet(ticks_path.with_name("match.parquet"))[
-            "map_name"
-        ][0]
+    for demo in calibration_demos(root):
+        map_name = pl.read_parquet(demo / "match.parquet")["map_name"][0]
         if map_name in GUIDE_FIT["maps"]:
             frames[map_name].append(
                 pl.read_parquet(
-                    ticks_path, columns=["x", "y", "z", "area", "is_alive"]
+                    demo / "ticks.parquet", columns=["x", "y", "z", "area", "is_alive"]
                 ).filter(pl.col("is_alive"))
             )
     boxes = {}
@@ -4113,9 +4111,9 @@ def test_every_coordinates_claim_holds_on_the_archive() -> None:
     The label boxes are read by hand from the images and the judgement "lies
     on the label" is reduced to "the percentile box touches the label box",
     so a box drawn too generously would pass an area beside the label. It is
-    an observation and not a rule: importing a demo moves the boxes, and the
-    answer is to look at the picture again, not to redraw a label box until
-    the test passes.
+    an observation and not a rule: adding a demo to the calibration set moves
+    the boxes, and the answer is to look at the picture again, not to redraw
+    a label box until the test passes.
     """
     root = require_parsed(*RECORDED_DEMOS)
     boxes = _area_boxes(root)

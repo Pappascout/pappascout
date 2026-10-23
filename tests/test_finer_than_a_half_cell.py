@@ -19,7 +19,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from conftest import REAL_SETTINGS, require_parsed
+from conftest import REAL_SETTINGS, calibration_demos, require_parsed
 from pappascout.domain.models import (
     CellRegion,
     CellSplit,
@@ -1101,11 +1101,13 @@ def test_the_parts_his_words_make_junctions_are_a_closed_set() -> None:
 
 def _live_ticks(root: Path, map_name: str) -> pl.DataFrame:
     frames = []
-    for ticks_path in sorted((root / "parsed").glob("*/ticks.parquet")):
-        name = pl.read_parquet(ticks_path.with_name("match.parquet"))["map_name"][0]
+    for demo in calibration_demos(root):
+        name = pl.read_parquet(demo / "match.parquet")["map_name"][0]
         if name == map_name:
             frames.append(
-                pl.read_parquet(ticks_path, columns=["x", "y", "z", "area", "is_alive"])
+                pl.read_parquet(
+                    demo / "ticks.parquet", columns=["x", "y", "z", "area", "is_alive"]
+                )
                 .filter(pl.col("is_alive"))
             )
     return pl.concat(frames)
